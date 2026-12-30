@@ -36,7 +36,10 @@ namespace BvpNot.Core
                 if (RegisterSchema.HasValue(row.Values[column]) && !row.Errors.ContainsKey(column) && !ParseDate(row.Values[column]).HasValue)
                     Add(row, schema, column, "Проверьте дату: ожидается ДД.ММ.ГГГГ.", diagnostics);
             if (row.Date.HasValue && ParseDate(row.Values[6]) > row.Date)
-                Add(row, schema, 9, "Дата регистрации раньше даты исчезновения. Сверьте обе даты с исходным сообщением.", diagnostics);
+            {
+                Add(row, schema, 9, "Дата регистрации раньше даты исчезновения. Значение сохранено; строка поставлена в конец до сверки.", diagnostics);
+                row.DateSuspect = true;
+            }
             if (!RegisterSchema.HasValue(row.Values[0]) && !RegisterSchema.HasValue(row.Values[8]) && !row.Date.HasValue)
                 Add(row, schema, 0, "Не удалось определить, является ли строка сообщением. Строка сохранена; проверьте её назначение.", diagnostics, false);
             if (!RegisterSchema.IsDepartment(Text(row, 43)))

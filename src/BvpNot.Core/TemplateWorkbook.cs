@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.ExceptionServices;
 using System.Threading;
+using System.Xml.Linq;
 
 namespace BvpNot.Core
 {
@@ -21,6 +23,7 @@ namespace BvpNot.Core
             thread.Start();
             thread.Join();
             failure?.Throw();
+            NormalizeStyles(output);
         }
 
         private static void WriteOnSta(string output, string template, RegisterSchema schema, IList<SourceRow> rows)
@@ -74,18 +77,29 @@ namespace BvpNot.Core
                         for (var r = 0; r < rows.Count; r++)
                             for (var c = 0; c < schema.Headers.Length; c++) data[r, c] = ValueForExcel(rows[r], schema, c);
                         target.Value2 = data;
+                        target.WrapText = true;
+                        target.VerticalAlignment = -4160;
+                        dynamic interior = target.Interior;
+                        dynamic font = target.Font;
+                        try
+                        {
+                            interior.Pattern = -4142;
+                            font.Color = 0;
+                            if (!bvp) { font.Name = "Times New Roman"; font.Size = 12; }
+                        }
+                        finally { Release((object)font); Release((object)interior); }
                         dynamic targetRows = target.EntireRow;
-                        try { targetRows.Hidden = false; }
+                        try { targetRows.Hidden = false; targetRows.AutoFit(); }
                         finally { Release((object)targetRows); }
                     }
                     finally { Release((object)target); }
 
                     if (!bvp)
                     {
-                        dynamic statusRange = sheet.Range["L" + first, "L" + last];
-                        dynamic style = statusRange.Interior;
-                        try { style.ColorIndex = -4142; }
-                        finally { Release((object)style); Release((object)statusRange); }
+                        dynamic titles = sheet.Range["A1", "P1"];
+                        dynamic titleFont = titles.Font;
+                        try { titleFont.Name = "Times New Roman"; titleFont.Size = 12; }
+                        finally { Release((object)titleFont); Release((object)titles); }
                     }
                     var dateLetter = RowRules.ColumnName(schema.DateColumn);
                     dynamic dateRange = sheet.Range[dateLetter + first, dateLetter + last];
@@ -137,6 +151,36 @@ namespace BvpNot.Core
             dynamic rows = range.Rows;
             try { return Math.Max(first, (int)range.Row + (int)rows.Count - 1); }
             finally { Release((object)rows); Release((object)range); Release((object)filter); }
+        }
+
+        private static void NormalizeStyles(string path)
+        {
+            XNamespace spreadsheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            using (var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite))
+            using (var archive = new ZipArchive(file, ZipArchiveMode.Update))
+            {
+                var entry = archive.GetEntry("xl/styles.xml");
+                if (entry == null) throw new InvalidDataException("Excel не записал стили итоговой книги.");
+                XDocument styles;
+                using (var stream = entry.Open()) styles = XDocument.Load(stream);
+                var formats = styles.Root.Element(spreadsheet + "numFmts");
+                if (formats == null) return;
+                var changed = false;
+                foreach (var format in formats.Elements(spreadsheet + "numFmt"))
+                {
+                    var code = (string)format.Attribute("formatCode");
+                    // Some localized Excel versions serialize the COM date mask as escaped letters.
+                    if (code == null || !code.Contains(@"\d\d")) continue;
+                    var unescaped = code.Replace("\\", "");
+                    if (!string.Equals(unescaped, "dd/mm/yyyy", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(unescaped, "dd.mm.yyyy", StringComparison.OrdinalIgnoreCase)) continue;
+                    format.SetAttributeValue("formatCode", "dd.mm.yyyy");
+                    changed = true;
+                }
+                if (!changed) return;
+                entry.Delete();
+                using (var stream = archive.CreateEntry("xl/styles.xml", CompressionLevel.Optimal).Open()) styles.Save(stream);
+            }
         }
 
         private static void ExtendFormats(dynamic sheet, int exemplar, int from, int to, string lastColumn)

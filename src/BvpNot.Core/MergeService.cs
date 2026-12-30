@@ -71,7 +71,8 @@ namespace BvpNot.Core
                 combined = WeeklyUpdate.Combine(prior, weekly, schema, diagnostics, out conflicts);
             }
             foreach (var row in combined) RowRules.Validate(row, schema, diagnostics);
-            var rows = combined.OrderBy(row => !row.Date.HasValue).ThenBy(row => row.Date).ToList();
+            var rows = combined.OrderBy(row => !row.Date.HasValue || row.DateSuspect)
+                .ThenBy(row => row.DateSuspect ? null : row.Date).ToList();
             WarnDuplicates(rows, schema, diagnostics);
             Directory.CreateDirectory(outputFolder);
             var name = (kind == RegisterKind.Bvp ? "БВП" : "НОТ") + "_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)

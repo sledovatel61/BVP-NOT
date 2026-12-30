@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Xml.Linq" />
     <PackageReference Include="ExcelDataReader" Version="3.8.0" />
     <PackageReference Include="ClosedXML" Version="0.105.0" />
   </ItemGroup>
