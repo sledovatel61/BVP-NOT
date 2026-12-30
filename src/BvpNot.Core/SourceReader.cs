@@ -35,7 +35,7 @@ namespace BvpNot.Core
             var file = Path.GetFileName(path);
             var found = false;
             var complete = true;
-            var metadataSplits = new List<int>();
+            var metadataSplits = new List<SplitMarker>();
             string firstSheetName = null;
             var rowsInFirstSheet = 0;
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -66,8 +66,14 @@ namespace BvpNot.Core
                         if (!physical.Any(RegisterSchema.HasValue) && errors.Count == 0) continue;
                         sheetHasValues = true;
 
-                        // Строки метаданных собственного свода: маркеры программы, не источник данных.
-                        if (!metadata && IsMetadataMarker(physical))
+                        // Строки метаданных собственного свода: маркер в начале специального листа,
+                        // затем все строки этого листа — не источник данных.
+                        if (metadata)
+                        {
+                            ParseMetadata(physical, metadataSplits);
+                            continue;
+                        }
+                        if (IsMetadataSheet(sheet) && IsMetadataMarker(physical))
                         {
                             metadata = true;
                             ParseMetadata(physical, metadataSplits);
@@ -154,34 +160,54 @@ namespace BvpNot.Core
                 } while (reader.NextResult());
             }
 
-            if (metadataSplits.Count > 0) ApplyMetadataSplits(output, rowsInFirstSheet, metadataSplits);
+            if (metadataSplits.Count > 0) ApplyMetadataSplits(output, rowsInFirstSheet, schema, metadataSplits);
 
             if (!found && complete) diagnostics.Add(Problem(file, null, null, "Не найдена таблица сообщений."));
             return found && complete;
         }
 
-        // Лист «Метаданные» собственного свода: первая ячейка строки — маркер GENERATOR.
-        // Разделённые записи отмечены строками SPLIT с порядковым номером строки свода.
+        // Лист «Метаданные» собственного свода: первая ячейка первой строки — маркер GENERATOR.
+        // Разделённые записи отмечены строками SPLIT с порядковым номером и сигнатурой строки.
         // Цвета шаблона не читаются: статус разделения берётся только из метаданных.
+        private static bool IsMetadataSheet(string sheet) =>
+            string.Equals(sheet, SummaryMeta.SheetName, StringComparison.OrdinalIgnoreCase);
+
         private static bool IsMetadataMarker(object[] row)
         {
             foreach (var value in row)
-                if (RegisterSchema.HasValue(value)) return string.Equals(RegisterSchema.Text(value), "GENERATOR", StringComparison.Ordinal);
+                if (RegisterSchema.HasValue(value)) return string.Equals(RegisterSchema.Text(value), SummaryMeta.Generator, StringComparison.Ordinal);
             return false;
         }
 
-        private static void ParseMetadata(object[] row, List<int> splits)
+        private static void ParseMetadata(object[] row, List<SplitMarker> splits)
         {
             var tag = RegisterSchema.Text(row.Length > 0 ? row[0] : null);
-            if (string.Equals(tag, "SPLIT", StringComparison.Ordinal) && row.Length > 1
-                && int.TryParse(RegisterSchema.Text(row[1]), out var ordinal) && ordinal > 0)
-                splits.Add(ordinal);
+            if (!string.Equals(tag, SummaryMeta.SplitTag, StringComparison.Ordinal)) return;
+            int ordinal;
+            if (row.Length > 1 && int.TryParse(RegisterSchema.Text(row[1]), out ordinal) && ordinal > 0)
+                splits.Add(new SplitMarker { Ordinal = ordinal, Signature = row.Length > 2 ? RegisterSchema.Text(row[2]) : null });
         }
 
-        private static void ApplyMetadataSplits(List<SourceRow> output, int rowsInFirstSheet, List<int> splits)
+        private static void ApplyMetadataSplits(List<SourceRow> output, int rowsInFirstSheet, RegisterSchema schema, List<SplitMarker> splits)
         {
-            foreach (var ordinal in splits)
-                if (ordinal <= rowsInFirstSheet) output[ordinal - 1].Split = true;
+            var candidates = output.Take(rowsInFirstSheet).ToList();
+            foreach (var marker in splits)
+            {
+                if (marker.Signature != null)
+                {
+                    // Идентичность строки: ручная сортировка в Excel не ставит синий цвет на чужую строку.
+                    var match = candidates.FirstOrDefault(row => SummaryMeta.Signature(row, schema) == marker.Signature);
+                    if (match != null) match.Split = true;
+                    continue;
+                }
+                if (marker.Ordinal <= rowsInFirstSheet) output[marker.Ordinal - 1].Split = true;
+            }
+        }
+
+        private sealed class SplitMarker
+        {
+            public int Ordinal;
+            public string Signature;
         }
 
         private static bool HasMissingRequiredColumns(RegisterSchema schema, int[] columns, string department)

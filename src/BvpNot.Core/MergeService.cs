@@ -191,17 +191,17 @@ namespace BvpNot.Core
                     body.Style.Alignment.WrapText = true;
                     body.Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
                 }
-                WriteMetadataSheet(book, rows);
+                WriteMetadataSheet(book, rows, schema);
                 book.SaveAs(path);
             }
         }
 
-        // Лист метаданных: маркеры программы и номера строк свода, разделённых на несколько лиц.
+        // Лист метаданных: маркеры программы и отметки о разделённых строках с сигнатурой строки.
         // При повторном чтении этого свода статус разделения восстанавливается из метаданных, цвета не читаются.
-        private static void WriteMetadataSheet(XLWorkbook book, IList<SourceRow> rows)
+        private static void WriteMetadataSheet(XLWorkbook book, IList<SourceRow> rows, RegisterSchema schema)
         {
-            var meta = book.AddWorksheet("Метаданные");
-            meta.Cell(1, 1).SetValue("GENERATOR");
+            var meta = book.AddWorksheet(SummaryMeta.SheetName);
+            meta.Cell(1, 1).SetValue(SummaryMeta.Generator);
             meta.Cell(1, 2).SetValue("BvpNot 1.0");
             meta.Cell(2, 1).SetValue("PROGRAM");
             meta.Cell(2, 2).SetValue("БВП и НОТ — сведение реестров");
@@ -211,8 +211,9 @@ namespace BvpNot.Core
             for (var i = 0; i < rows.Count; i++)
             {
                 if (!rows[i].Split) continue;
-                meta.Cell(line, 1).SetValue("SPLIT");
+                meta.Cell(line, 1).SetValue(SummaryMeta.SplitTag);
                 meta.Cell(line, 2).SetValue(i + 1);
+                meta.Cell(line, 3).SetValue(SummaryMeta.Signature(rows[i], schema));
                 line++;
             }
         }

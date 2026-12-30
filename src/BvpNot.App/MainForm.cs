@@ -302,17 +302,21 @@ namespace BvpNot.App
             actions.Controls.Add(buttons, 2, 0);
             result.Controls.Add(actions, 0, 0);
 
-            var search = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+            var search = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 70));
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
             search.TabIndex = 1;
             var searchCaption = new Label { Text = "Поиск:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, TabStop = false };
             searchBox.Dock = DockStyle.Fill;
-            searchBox.PlaceholderText = "ФИО или номер материала…";
+            searchBox.AccessibleName = "Поиск по ФИО или номеру материала";
             searchBox.TabIndex = 2;
             searchBox.TextChanged += (s, e) => FillGrid();
+            var searchHint = new Label { Text = "ФИО или номер материала", Dock = DockStyle.Fill, ForeColor = Muted,
+                TextAlign = ContentAlignment.MiddleRight, TabStop = false };
             search.Controls.Add(searchCaption, 0, 0);
             search.Controls.Add(searchBox, 1, 0);
+            search.Controls.Add(searchHint, 2, 0);
             result.Controls.Add(search, 0, 1);
 
             diagnostics.Dock = DockStyle.Fill;
@@ -682,11 +686,12 @@ namespace BvpNot.App
             catch (System.Security.SecurityException) { return ""; }
         }
 
-        private static void Remember(string kind, string name, string value)
+        private static void Remember(RegisterKind kind, string name, string value)
         {
+            var key = kind == RegisterKind.Bvp ? "БВП" : "НОТ";
             try
             {
-                using (var saved = Registry.CurrentUser.CreateSubKey(@"Software\BvpNot\" + kind))
+                using (var saved = Registry.CurrentUser.CreateSubKey(@"Software\BvpNot\" + key))
                     saved?.SetValue(name, value);
             }
             catch (UnauthorizedAccessException) { }
@@ -728,7 +733,7 @@ namespace BvpNot.App
 
         private sealed class TabPanel
         {
-            public Panel Content = new Panel();
+            public TableLayoutPanel Content = new TableLayoutPanel();
             public TextBox InputPath = new TextBox();
             public TextBox TemplatePath = new TextBox();
             public TextBox PreviousPath = new TextBox();

@@ -48,19 +48,19 @@ internal static class Program
         using (var book = new XLWorkbook())
         {
             var sheet = book.AddWorksheet("Лист с изменённой шапкой");
-            sheet.Cell(1, 1).SetValue("Журнал учёта");
+            sheet.Cell(1, 1).SetValue(XLCellValue.FromObject("Журнал учёта"));
             var headers = new[] { "Учебный МСО", "Дата регистрации", "Номер материала", "Краткая фабула", "Протокол ОМП",
                 "Заключение СМЭ (Акт)", "Заключение ДНК", "Учёт ДНК", "Дактоучёт", "Проверка ИЦ по учётам БВП",
                 "Дополнительные экспертизы", "Данные, если опознан", "Принятое решение", "Отмены", "Примеч." };
-            for (var c = 0; c < headers.Length; c++) sheet.Cell(2, c + 1).SetValue(headers[c]);
+            for (var c = 0; c < headers.Length; c++) sheet.Cell(2, c + 1).SetValue(XLCellValue.FromObject(headers[c]));
             for (var i = 0; i < 8; i++)
             {
                 var row = i + 3;
-                sheet.Cell(row, 1).SetValue(i + 1);
-                if (i < 7) sheet.Cell(row, 2).SetValue(new DateTime(2026, 2, 8 - i));
-                sheet.Cell(row, 3).SetValue($"{i + 1:000}-т");
-                sheet.Cell(row, 4).SetValue("Учебная запись");
-                sheet.Cell(row, 12).SetValue(i == 0 ? "Не опознан" : "Опознан");
+                sheet.Cell(row, 1).SetValue(XLCellValue.FromObject(i + 1));
+                if (i < 7) sheet.Cell(row, 2).SetValue(XLCellValue.FromObject(new DateTime(2026, 2, 8 - i)));
+                sheet.Cell(row, 3).SetValue(XLCellValue.FromObject($"{i + 1:000}-т"));
+                sheet.Cell(row, 4).SetValue(XLCellValue.FromObject("Учебная запись"));
+                sheet.Cell(row, 12).SetValue(XLCellValue.FromObject(i == 0 ? "Не опознан" : "Опознан"));
             }
             sheet.Row(5).Hide();
             book.SaveAs(Path.Combine(input, "Учебный.xlsx"));
@@ -94,7 +94,7 @@ internal static class Program
         {
             var sheet = book.Worksheet(1);
             sheet.Rows(4, 9).Delete();
-            sheet.Cell("D2").SetValue("Уточнено");
+            sheet.Cell("D2").SetValue(XLCellValue.FromObject("Уточнено"));
             sheet.Cell("D3").Clear();
             book.SaveAs(Path.Combine(incremental, "Новая неделя.xlsx"));
         }
@@ -116,11 +116,11 @@ internal static class Program
         {
             var sheet = book.Worksheet(1);
             sheet.Row(2).InsertRowsAbove(2);
-            sheet.Cell("B2").SetValue("123-до-шапки");
-            sheet.Cell("C2").SetValue("Учебная запись без распознанной шапки");
-            sheet.Cell("B3").SetValue("456-до-шапки");
+            sheet.Cell("B2").SetValue(XLCellValue.FromObject("123-до-шапки"));
+            sheet.Cell("C2").SetValue(XLCellValue.FromObject("Учебная запись без распознанной шапки"));
+            sheet.Cell("B3").SetValue(XLCellValue.FromObject("456-до-шапки"));
             sheet.Cell("E4").Clear();
-            sheet.Cell("B5").SetValue("08/02/2026");
+            sheet.Cell("B5").SetValue(XLCellValue.FromObject("08/02/2026"));
             book.Save();
         }
         var output = Path.Combine(root, "output");
@@ -247,7 +247,7 @@ internal static class Program
         WriteBvpFile(week2, "Неделя2.xlsx", s =>
         {
             BvpRow(s, 2, "Ларионов Лаврентий Лаврентьевич", "КРСП-400", new DateTime(2023, 6, 10), new DateTime(2023, 6, 1), null);
-            s.Cell(2, 12).SetValue("Обстоятельства 400");
+            s.Cell(2, 12).SetValue(XLCellValue.FromObject("Обстоятельства 400"));
             BvpRow(s, 3, "Ларионов Лаврентий Лаврентьевич", "", new DateTime(2023, 6, 10), new DateTime(2023, 6, 1), "Содержание без номера");
         });
         var second = new MergeService().Merge(RegisterKind.Bvp, week2, out1, null, first.WorkbookPath);
@@ -314,20 +314,21 @@ internal static class Program
         Console.WriteLine("PASS: ФИО granularity change keeps both versions with a diagnostic.");
     }
 
-    private static string WriteBvpFile(string folder, string name, Action<XLWorksheet> fill)
+    private static string WriteBvpFile(string folder, string name, Action<IXLWorksheet> fill)
     {
         var path = Path.Combine(folder, name);
         using (var book = new XLWorkbook())
         {
             var sheet = book.AddWorksheet("Сведения о без вести пропавших");
-            for (var c = 0; c < RegisterSchema.Bvp.Length; c++) sheet.Cell(1, c + 1).SetValue(RegisterSchema.Bvp[c]);
+            for (var c = 0; c < RegisterSchema.Bvp.Length; c++)
+                sheet.Cell(1, c + 1).SetValue(XLCellValue.FromObject(RegisterSchema.Bvp[c]));
             fill(sheet);
             book.SaveAs(path);
         }
         return path;
     }
 
-    private static void BvpRow(XLWorksheet sheet, int row, string person, string krsp, DateTime registration,
+    private static void BvpRow(IXLWorksheet sheet, int row, string person, string krsp, DateTime registration,
         DateTime disappearance, string content, string department = "Следственный отдел")
     {
         Set(sheet, row, 1, person);
@@ -347,22 +348,18 @@ internal static class Program
         Set(sheet, row, 44, department);
     }
 
-    private static void Set(XLWorksheet sheet, int row, int column, object value)
+    private static void Set(IXLWorksheet sheet, int row, int column, object value)
     {
         if (value == null) return;
         if (value is string text && text == "") return;
-        sheet.Cell(row, column).SetValue(value);
+        sheet.Cell(row, column).SetValue(XLCellValue.FromObject(value));
     }
 
-    private static string MaterialOf(XLWorksheet sheet, int row) => sheet.Cell(row, 9).GetString();
+    private static string MaterialOf(IXLWorksheet sheet, int row) => sheet.Cell(row, 9).GetString();
 
-    private static DateTime RegistrationOf(XLWorksheet sheet, int row) => sheet.Cell(row, 10).GetDateTime();
+    private static DateTime RegistrationOf(IXLWorksheet sheet, int row) => sheet.Cell(row, 10).GetDateTime();
 
-    private static bool IsBlueFont(IXLCell cell)
-    {
-        var color = cell.Style.Font.FontColor;
-        return color.R == 0 && color.G == 0 && color.B == 255;
-    }
+    private static bool IsBlueFont(IXLCell cell) => cell.Style.Font.FontColor.Equals(XLColor.Blue);
 
     private static void Require(bool condition, string message)
     {

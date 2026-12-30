@@ -111,7 +111,7 @@ namespace BvpNot.Core
                         if (rows[r].Split) Color(sheet, first + r, schema.MaterialColumn, true);
                     }
                 }
-                WriteMetadataSheet(sheets, rows);
+                WriteMetadataSheet(sheets, sheet, rows, schema);
                 dynamic filter = sheet.Range["A" + header, lastColumn + last];
                 try { filter.AutoFilter(); }
                 finally { Release((object)filter); }
@@ -128,30 +128,48 @@ namespace BvpNot.Core
             }
         }
 
-        // Лист метаданных: маркеры программы и номера строк свода, разделённых на несколько лиц.
-        // При повторном чтении этого свода статус разделения восстанавливается из метаданных, цвета не читаются.
-        private static void WriteMetadataSheet(dynamic sheets, IList<SourceRow> rows)
+        // Лист метаданных: маркеры программы и отметки о разделённых строках с сигнатурой строки.
+        // Excel COM не имеет метода Cell: запись производится одним диапазоном A1:C{n} через Value2.
+        // Лист добавляется последним, главный активируется, метаданные скрываются.
+        // Если метаданные и главный лист — один RCW (книга с одним листом), вторичное
+        // FinalReleaseComObject ломает сохранение, поэтому освобождение производится с проверкой.
+        private static void WriteMetadataSheet(dynamic sheets, dynamic mainSheet, IList<SourceRow> rows, RegisterSchema schema)
         {
             dynamic meta = sheets.Add();
             try
             {
-                meta.Name = "Метаданные";
-                meta.Cell(1, 1).Value2 = "GENERATOR";
-                meta.Cell(1, 2).Value2 = "BvpNot 1.0";
-                meta.Cell(2, 1).Value2 = "PROGRAM";
-                meta.Cell(2, 2).Value2 = "БВП и НОТ — сведение реестров";
-                meta.Cell(3, 1).Value2 = "ROWS";
-                meta.Cell(3, 2).Value2 = rows.Count;
-                var line = 4;
+                meta.Name = SummaryMeta.SheetName;
+                var splitCount = 0;
+                for (var i = 0; i < rows.Count; i++)
+                    if (rows[i].Split) splitCount++;
+                var lastLine = 3 + splitCount;
+                var data = new object[lastLine, 3];
+                data[0, 0] = SummaryMeta.Generator;
+                data[0, 1] = "BvpNot 1.0";
+                data[1, 0] = "PROGRAM";
+                data[1, 1] = "БВП и НОТ — сведение реестров";
+                data[2, 0] = "ROWS";
+                data[2, 1] = rows.Count;
+                var r = 3;
                 for (var i = 0; i < rows.Count; i++)
                 {
                     if (!rows[i].Split) continue;
-                    meta.Cell(line, 1).Value2 = "SPLIT";
-                    meta.Cell(line, 2).Value2 = i + 1;
-                    line++;
+                    data[r, 0] = SummaryMeta.SplitTag;
+                    data[r, 1] = i + 1;
+                    data[r, 2] = SummaryMeta.Signature(rows[i], schema);
+                    r++;
                 }
+                dynamic range = meta.Range["A1", "C" + lastLine];
+                try { range.Value2 = data; }
+                finally { Release((object)range); }
+                mainSheet.Activate();
+                meta.Visible = false;
             }
-            finally { Release((object)meta); }
+            finally
+            {
+                if (meta != null && Marshal.IsComObject((object)meta) && !ReferenceEquals((object)meta, (object)mainSheet))
+                    Release((object)meta);
+            }
         }
 
         private static void ClearTemplateRows(dynamic sheet, int first)
