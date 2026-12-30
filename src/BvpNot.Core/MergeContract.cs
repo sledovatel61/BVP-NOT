@@ -35,7 +35,7 @@ namespace BvpNot.Core
     public sealed class MergeResult
     {
         public MergeResult(string workbookPath, string protocolPath, int filesFound, int filesRead,
-            int sourceRows, int outputRows, IReadOnlyList<Diagnostic> diagnostics)
+            int sourceRows, int outputRows, IReadOnlyList<Diagnostic> diagnostics, bool isComplete)
         {
             WorkbookPath = workbookPath;
             ProtocolPath = protocolPath;
@@ -44,6 +44,7 @@ namespace BvpNot.Core
             SourceRows = sourceRows;
             OutputRows = outputRows;
             Diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+            IsComplete = isComplete;
         }
 
         public string WorkbookPath { get; }
@@ -52,7 +53,7 @@ namespace BvpNot.Core
         public int FilesRead { get; }
         public int SourceRows { get; }
         public int OutputRows { get; }
-        public bool IsComplete => FilesFound > 0 && FilesFound == FilesRead && WorkbookPath != null;
+        public bool IsComplete { get; }
         public IReadOnlyList<Diagnostic> Diagnostics { get; }
     }
 

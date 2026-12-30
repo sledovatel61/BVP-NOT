@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 
 namespace BvpNot.Core
@@ -18,17 +19,29 @@ namespace BvpNot.Core
             if (string.Equals(input, output, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Выберите отдельную папку для итоговых файлов.", nameof(outputFolder));
 
-            var files = Directory.GetFiles(inputFolder).Where(IsExcelInput)
+            var allFiles = Directory.GetFiles(inputFolder, "*", SearchOption.TopDirectoryOnly);
+            var files = allFiles.Where(IsExcelInput)
                 .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ThenBy(path => path, StringComparer.Ordinal).ToArray();
             var schema = new RegisterSchema(kind);
             var diagnostics = new List<Diagnostic>();
             var source = new List<SourceRow>();
             var filesRead = 0;
+            var subfolders = Directory.GetDirectories(inputFolder)
+                .Where(path => !string.Equals(Path.GetFullPath(path), output, StringComparison.OrdinalIgnoreCase)).ToArray();
+            foreach (var folder in subfolders)
+                diagnostics.Add(SourceReader.Problem(Path.GetFileName(folder), null, null,
+                    "Вложенная папка не обработана. Выберите её отдельно или перенесите нужные книги на верхний уровень."));
             if (files.Length == 0)
                 diagnostics.Add(SourceReader.Problem(null, null, null, "В выбранной папке нет Excel-книг."));
 
             foreach (var file in files)
             {
+                if (IsGeneratedWorkbook(file))
+                {
+                    diagnostics.Add(SourceReader.Problem(Path.GetFileName(file), null, null,
+                        "Это ранее созданный свод. Уберите его из входной папки и повторите сведение."));
+                    continue;
+                }
                 try
                 {
                     if (SourceReader.Read(file, schema, source, diagnostics)) filesRead++;
@@ -47,8 +60,10 @@ namespace BvpNot.Core
             Directory.CreateDirectory(outputFolder);
             var name = (kind == RegisterKind.Bvp ? "БВП" : "НОТ") + "_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)
                 + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
-            var complete = files.Length > 0 && filesRead == files.Length;
-            var workbookPath = rows.Count > 0 || complete
+            if (rows.Count == 0)
+                diagnostics.Add(SourceReader.Problem(null, null, null, "Нет строк для свода. Проверьте состав входных книг."));
+            var complete = files.Length > 0 && filesRead == files.Length && subfolders.Length == 0 && rows.Count > 0;
+            var workbookPath = rows.Count > 0
                 ? Path.Combine(outputFolder, name + (complete ? "_Свод.xlsx" : "_НЕПОЛНЫЙ.xlsx")) : null;
             var protocolPath = Path.Combine(outputFolder, name + "_Протокол.txt");
             var temporaryBook = workbookPath == null ? null : workbookPath + ".tmp.xlsx";
@@ -67,7 +82,7 @@ namespace BvpNot.Core
                 if (workbookPath != null) File.Delete(workbookPath);
                 throw;
             }
-            return new MergeResult(workbookPath, protocolPath, files.Length, filesRead, source.Count, rows.Count, diagnostics.AsReadOnly());
+            return new MergeResult(workbookPath, protocolPath, files.Length, filesRead, source.Count, rows.Count, diagnostics.AsReadOnly(), complete);
         }
 
         private static bool IsExcelInput(string path)
@@ -77,12 +92,16 @@ namespace BvpNot.Core
                 new[] { ".xls", ".xlsx", ".xlsm", ".xlsb" }.Contains(extension, StringComparer.OrdinalIgnoreCase);
         }
 
+        private static bool IsGeneratedWorkbook(string path) => Regex.IsMatch(Path.GetFileName(path),
+            @"^(БВП|НОТ)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_[a-f0-9]{8}_(Свод|НЕПОЛНЫЙ)\.xlsx$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         private static void WarnDuplicates(IEnumerable<SourceRow> rows, RegisterSchema schema, List<Diagnostic> diagnostics)
         {
             var departmentColumn = schema.Kind == RegisterKind.Bvp ? 43 : 0;
-            var groups = rows.Where(row => row.Date.HasValue && RowRules.Text(row, schema.MaterialColumn) != "" &&
-                    RegisterSchema.IsDepartment(RowRules.Text(row, departmentColumn)))
-                .GroupBy(row => new { row.Date, Material = Comparable(RowRules.Text(row, schema.MaterialColumn)),
+            var groups = rows.Where(row => RowRules.Text(row, schema.MaterialColumn) != "" && RowRules.Text(row, departmentColumn) != "")
+                .GroupBy(row => new { Date = row.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? Comparable(RowRules.Text(row, schema.DateColumn)),
+                    Material = Comparable(RowRules.Text(row, schema.MaterialColumn)),
                     Department = Comparable(RowRules.Text(row, departmentColumn)) }).Where(group => group.Skip(1).Any());
             foreach (var group in groups)
                 foreach (var row in group)

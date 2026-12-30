@@ -9,7 +9,7 @@ namespace BvpNot.Core
     internal static class RowRules
     {
         private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
-        private static readonly string[] DateFormats = { "d.M.yyyy", "dd.MM.yyyy", "yyyy-MM-dd" };
+        private static readonly string[] DateFormats = { "d.M.yyyy", "dd.MM.yyyy", "yyyy-MM-dd", "d'/'M'/'yyyy" };
         private static readonly Regex FullName = new Regex(@"^[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)? [А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)? [А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?$", RegexOptions.CultureInvariant);
 
         internal static IEnumerable<SourceRow> Apply(SourceRow row, RegisterSchema schema, List<Diagnostic> diagnostics)

@@ -60,6 +60,33 @@ internal static class Program
             var links = File.ReadAllLines(result.ProtocolPath).Count(line => line.StartsWith("Учебный.xlsx\tЛист с изменённой шапкой\t") && line.Split('\t').Length == 4);
             Require(links == 8, "Protocol does not trace every row");
             Console.WriteLine("PASS: eight rows reassembled; one hidden and one undated; dates, identifiers, department, color and trace verified.");
+
+            using (var book = new XLWorkbook(Path.Combine(input, "Учебный.xlsx")))
+            {
+                var sheet = book.Worksheet(1);
+                sheet.Row(2).InsertRowsAbove(2);
+                sheet.Cell("B2").SetValue("123-до-шапки");
+                sheet.Cell("C2").SetValue("Учебная запись без распознанной шапки");
+                sheet.Cell("B3").SetValue("456-до-шапки");
+                sheet.Cell("E4").Clear();
+                sheet.Cell("B5").SetValue("08/02/2026");
+                book.Save();
+            }
+            result = new MergeService().Merge(RegisterKind.Not, input, Path.Combine(root, "output"));
+            Require(!result.IsComplete && result.OutputRows == 8, "Unclassified rows or missing column must not produce silent success or drop mapped rows");
+            Require(result.Diagnostics.Any(d => d.Row == 2 && d.OriginalValue.Contains("123-до-шапки")) &&
+                result.Diagnostics.Any(d => d.Row == 3 && d.OriginalValue.Contains("456-до-шапки")), "Rows above the valid header were not traced");
+            Require(result.Diagnostics.Any(d => d.Row == 4 && d.Message.Contains("Протокол ОМП")), "Missing header was not reported");
+            using (var book = new XLWorkbook(result.WorkbookPath))
+                Require(book.Worksheet(1).Cell("C8").GetDateTime() == new DateTime(2026, 2, 8), "Russian slash date not recognized");
+
+            var suspect = Directory.CreateDirectory(Path.Combine(root, "nested"));
+            Directory.CreateDirectory(Path.Combine(suspect.FullName, "район"));
+            File.Copy(result.WorkbookPath, Path.Combine(suspect.FullName, Path.GetFileName(result.WorkbookPath)));
+            result = new MergeService().Merge(RegisterKind.Not, suspect.FullName, Path.Combine(root, "output"));
+            Require(!result.IsComplete && result.WorkbookPath == null && result.OutputRows == 0, "Prior output was treated as input");
+            Require(result.Diagnostics.Any(d => d.Message.Contains("Вложенная папка")), "Subfolder was skipped without warning");
+            Console.WriteLine("PASS: pre-header rows traceable, missing column retains records, slash date sorted, generated output and subfolder detected.");
             return 0;
         }
         finally

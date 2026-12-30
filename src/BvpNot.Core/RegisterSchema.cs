@@ -64,6 +64,8 @@ namespace BvpNot.Core
             else
             {
                 Alias(2, "Дата регистрации сообщения");
+                Alias(1, "№ материала");
+                Alias(3, "Фабула");
                 Alias(15, "Примечание");
             }
         }
