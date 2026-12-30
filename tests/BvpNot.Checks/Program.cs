@@ -33,6 +33,7 @@ internal static class Program
             EmptyCellAndKey(root);
             ChangedKey(root);
             GranularityChange(root);
+            SplitSignatureDepartments(root);
             Console.WriteLine("ALL PASS: synthetic scenarios for БВП and НОТ.");
             return 0;
         }
@@ -312,6 +313,59 @@ internal static class Program
         }
         Require(second.Diagnostics.Any(d => d.Message.Contains("детализ")), "Granularity change has no diagnostic");
         Console.WriteLine("PASS: ФИО granularity change keeps both versions with a diagnostic.");
+    }
+
+    private static void SplitSignatureDepartments(string root)
+    {
+        var out1 = Directory.CreateDirectory(Path.Combine(root, "out-sig")).FullName;
+        var week1 = Directory.CreateDirectory(Path.Combine(root, "sig1")).FullName;
+        WriteBvpFile(week1, "Неделя1.xlsx", s =>
+        {
+            BvpRow(s, 2, "Иванов Иван Иванович, Петров Петр Петрович", "КРСП-700", new DateTime(2023, 8, 10), new DateTime(2023, 8, 1), "Содержание 700", "Следственный отдел А");
+            BvpRow(s, 3, "Иванов Иван Иванович, Петров Петр Петрович", "КРСП-700", new DateTime(2023, 8, 10), new DateTime(2023, 8, 1), "Содержание 700", "Следственный отдел Б");
+        });
+        var first = new MergeService().Merge(RegisterKind.Bvp, week1, out1);
+        Require(first.IsComplete && first.OutputRows == 4, "Split rows with the same key from different departments were not kept");
+
+        // Симуляция ручной сортировки: строки свода переставлены в обратном порядке.
+        var sortedFolder = Directory.CreateDirectory(Path.Combine(root, "sorted")).FullName;
+        using (var book = new XLWorkbook(first.WorkbookPath))
+        {
+            var sheet = book.Worksheet(1);
+            var rows = Enumerable.Range(2, 4).Select(r => Enumerable.Range(1, 44).Select(c => CellValue(sheet.Cell(r, c))).ToArray()).ToArray();
+            for (var i = 0; i < 4; i++)
+                for (var c = 1; c <= 44; c++)
+                {
+                    var value = rows[3 - i][c - 1];
+                    if (value != null) sheet.Cell(2 + i, c).SetValue(XLCellValue.FromObject(value));
+                }
+            book.SaveAs(Path.Combine(sortedFolder, "Отсортированный.xlsx"));
+        }
+
+        var week2 = Directory.CreateDirectory(Path.Combine(root, "sig2")).FullName;
+        WriteBvpFile(week2, "Неделя2.xlsx", s =>
+            BvpRow(s, 2, "Смирнов Семён Семёнович", "КРСП-702", new DateTime(2023, 8, 17), new DateTime(2023, 8, 10), "Содержание 702"));
+        var second = new MergeService().Merge(RegisterKind.Bvp, week2, out1, null, Path.Combine(sortedFolder, "Отсортированный.xlsx"));
+        Require(second.IsComplete && second.OutputRows == 5, "Sorted baseline lost or duplicated rows");
+        using (var book = new XLWorkbook(second.WorkbookPath))
+        {
+            var sheet = book.Worksheet(1);
+            var blue = Enumerable.Range(2, 5).Where(r => IsBlueFont(sheet.Cell(r, 9)))
+                .Select(r => new { Material = MaterialOf(sheet, r), Department = sheet.Cell(r, 44).GetString() }).ToArray();
+            Require(blue.Length == 4, "Blue КРСП not restored for all split rows after sorting");
+            Require(blue.All(b => b.Material == "КРСП-700"), "Blue landed on the wrong material");
+            Require(blue.GroupBy(b => b.Department).Select(g => g.Key).OrderBy(x => x)
+                .SequenceEqual(new[] { "Следственный отдел А", "Следственный отдел Б" }), "Blue landed on rows of the wrong department after sorting");
+        }
+        Console.WriteLine("PASS: split blue КРСП follows row identity (department) after manual sorting.");
+    }
+
+    private static object CellValue(IXLCell cell)
+    {
+        if (cell.IsEmpty()) return null;
+        if (cell.DataType == XLDataType.DateTime) return cell.GetDateTime();
+        if (cell.DataType == XLDataType.Number) return cell.GetDouble();
+        return cell.GetString();
     }
 
     private static string WriteBvpFile(string folder, string name, Action<IXLWorksheet> fill)

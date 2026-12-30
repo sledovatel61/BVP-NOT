@@ -16,12 +16,15 @@ namespace BvpNot.Core
         internal static string Signature(SourceRow row, RegisterSchema schema)
         {
             // Дата берётся из ячеек, а не из row.Date: на этапе чтения метаданных дата ещё не валидизирована.
+            // Отдел входит в сигнатуру, чтобы при одинаковых ФИО/КРСП/дате из разных отделов
+            // после перестановки строк синий цвет ставился только на свою строку.
             var bvp = schema.Kind == RegisterKind.Bvp;
             var material = Compact(RowRules.Text(row, schema.MaterialColumn));
             var person = bvp ? Compact(RowRules.Text(row, 0)) : "";
+            var department = Compact(RowRules.Text(row, bvp ? 43 : 0));
             var parsed = RowRules.ParseDate(row.Values[schema.DateColumn]);
             var date = parsed.HasValue ? parsed.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "";
-            return material + "|" + person + "|" + date;
+            return material + "|" + person + "|" + department + "|" + date;
         }
 
         private static string Compact(string value) =>

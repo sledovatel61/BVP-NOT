@@ -428,27 +428,16 @@ namespace BvpNot.App
             var output = OutputFolder(kind);
             RefreshSnapshot(kind);
             var blockedSnapshot = panel.PendingSnapshot;
+            string snapshotAction = null;
             if (blockedSnapshot != null &&
                 !string.Equals(blockedSnapshot, ResolvedSnapshot(kind), StringComparison.OrdinalIgnoreCase))
             {
-                var choice = MessageBox.Show(this,
-                    "В папке результатов найден незавершённый свод:\r\n" + panel.PendingSnapshot +
-                    "\r\n\r\nНайденные записи сохранены, но база не подтверждена. Перейти к новой неделе можно после повторного сведения или осознанного разрешения.\r\n\r\nКак поступить?",
-                    "Незавершённый свод", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-                if (choice == DialogResult.Cancel)
+                snapshotAction = PromptSnapshotAction(kind, panel);
+                if (snapshotAction == null)
                 {
                     SetStatus("Переход к новой неделе заблокирован: разрешите незавершённый свод.");
                     return;
                 }
-                if (choice == DialogResult.Yes)
-                {
-                    panel.PreviousPath.Text = blockedSnapshot;
-                    Remember(kind, "Previous", blockedSnapshot);
-                }
-                Remember(kind, "ResolvedSnapshot", blockedSnapshot);
-                Remember(kind, "Snapshot", "");
-                RefreshSnapshot(kind);
-                RefreshSteps(kind);
             }
 
             merging = true;
@@ -476,6 +465,7 @@ namespace BvpNot.App
                 Remember(kind, "Input", panel.InputPath.Text);
                 Remember(kind, "Template", template);
                 var previous = string.IsNullOrWhiteSpace(panel.PreviousPath.Text) ? null : panel.PreviousPath.Text;
+                if (snapshotAction == "continue") previous = blockedSnapshot;
                 var result = await Task.Run(() => MergeWithOptions(kind, panel.InputPath.Text, output, template, previous, SetStatus));
                 if (result == null) throw new InvalidOperationException("Служба сведения вернула пустой результат.");
                 panel.LastResult = result;
@@ -497,8 +487,16 @@ namespace BvpNot.App
                     Remember(kind, "Previous", panel.PreviousPath.Text);
                     if (blockedSnapshot != null) Remember(kind, "ResolvedSnapshot", blockedSnapshot);
                 }
-                if (result.SnapshotPath != null) Remember(kind, "Snapshot", result.SnapshotPath);
-                else Remember(kind, "Snapshot", "");
+                if (result.SnapshotPath != null)
+                {
+                    Remember(kind, "Snapshot", result.SnapshotPath);
+                    Remember(kind, "SnapshotInput", panel.InputPath.Text);
+                }
+                else
+                {
+                    Remember(kind, "Snapshot", "");
+                    Remember(kind, "SnapshotInput", "");
+                }
                 RefreshSnapshot(kind);
                 RefreshSteps(kind);
                 FillGrid();
@@ -604,21 +602,70 @@ namespace BvpNot.App
         {
             var panel = panels[kind];
             if (panel.PendingSnapshot == null) return;
-            var choice = MessageBox.Show(this,
-                "Незавершённый свод:\r\n" + panel.PendingSnapshot +
-                "\r\n\r\nНайденные записи сохранены. Разрешить переход к новой неделе: использовать этот свод как базу или начать сведение заново?",
-                "Разрешение незавершённого свода", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
-            if (choice == DialogResult.Cancel) return;
-            if (choice == DialogResult.Yes)
+            var action = PromptSnapshotAction(kind, panel);
+            if (action == null) return;
+            if (action == "continue")
             {
                 panel.PreviousPath.Text = panel.PendingSnapshot;
-                Remember(kind, "Previous", panel.PendingSnapshot);
+                SetStatus("Незавершённый свод станет базой для следующего прогона; прежняя база сохраняется до полного результата.");
             }
-            Remember(kind, "ResolvedSnapshot", panel.PendingSnapshot);
-            Remember(kind, "Snapshot", "");
+            else
+            {
+                SetStatus("Разрешение незавершённого свода произойдёт после полного результата сведения.");
+            }
             RefreshSnapshot(kind);
             RefreshSteps(kind);
         }
+
+        // Два понятных безопасных действия. Отмена ничего не подтверждает.
+        // Повтор с подтверждённой базой предлагается только при известной базе и при той же
+        // входной папке, что у незавершённого свода — иначе этот вариант пропустил бы строки.
+        private string PromptSnapshotAction(RegisterKind kind, TabPanel panel)
+        {
+            var snapshot = panel.PendingSnapshot;
+            var previousKnown = panel.PreviousPath.Text != "";
+            var snapshotInput = RememberedSnapshotInput(kind);
+            var repeatAllowed = previousKnown && (string.IsNullOrWhiteSpace(snapshotInput) ||
+                string.Equals(snapshotInput, panel.InputPath.Text, StringComparison.OrdinalIgnoreCase));
+            var explanation = repeatAllowed
+                ? "Доступны два безопасных действия:\r\n" +
+                  "• Повторить неделю с подтверждённой базой — сведение по текущему входу с уже подтверждённой базой. Строки незавершённого свода в этом прогоне не войдут; статус разрешается только после полного результата.\r\n" +
+                  "• Продолжить со строками незавершённого свода — незавершённый свод послужит базой только для этого прогона. Прежняя база не меняется до полного результата."
+                : "Доступно одно безопасное действие:\r\n" +
+                  "Продолжить со строками незавершённого свода — незавершённый свод послужит базой только для этого прогона. Прежняя база не меняется до полного результата.\r\n\r\n" +
+                  "Вариант «Повторить неделю с подтверждённой базой» не предложен: путь прежней базы неизвестен или входная папка отличается — этот вариант пропустил бы строки незавершённого свода.";
+            string choice = null;
+            using (var form = new Form { Text = "Незавершённый свод", FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false,
+                ClientSize = new Size(660, 300), Font = Font })
+            {
+                var body = new Label
+                {
+                    Dock = DockStyle.Fill,
+                    Text = "Незавершённый свод:\r\n" + snapshot + "\r\n\r\nНайденные записи сохранены, но база не подтверждена. " + explanation,
+                    Padding = new Padding(14), TextAlign = ContentAlignment.TopLeft, TabStop = false
+                };
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, WrapContents = true, Padding = new Padding(14, 8, 14, 12) };
+                if (repeatAllowed)
+                {
+                    var repeat = new Button { Text = "Повторить неделю с подтверждённой базой", Margin = new Padding(6, 4, 6, 4) };
+                    repeat.Click += (s, e) => { choice = "repeat"; form.DialogResult = DialogResult.OK; };
+                    buttons.Controls.Add(repeat);
+                }
+                var cont = new Button { Text = "Продолжить со строками незавершённого свода", Margin = new Padding(6, 4, 6, 4) };
+                cont.Click += (s, e) => { choice = "continue"; form.DialogResult = DialogResult.OK; };
+                var cancel = new Button { Text = "Отмена", Margin = new Padding(6, 4, 6, 4), DialogResult = DialogResult.Cancel };
+                buttons.Controls.Add(cont);
+                buttons.Controls.Add(cancel);
+                form.AcceptButton = cancel;
+                form.Controls.Add(body);
+                form.Controls.Add(buttons);
+                form.ShowDialog(this);
+            }
+            return choice;
+        }
+
+        private string RememberedSnapshotInput(RegisterKind kind) => RegistryValue(kind, "SnapshotInput");
 
         private void OpenFile(string path, string errorTitle)
         {
