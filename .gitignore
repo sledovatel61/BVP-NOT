@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+*.xls
+*.xlsx
+*.xlsm
+*.csv
+*.zip
+results/
