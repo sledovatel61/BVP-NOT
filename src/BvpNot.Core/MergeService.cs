@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using ClosedXML.Excel;
+
+namespace BvpNot.Core
+{
+    public sealed class MergeService : IMergeService
+    {
+        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder)
+        {
+            if (kind != RegisterKind.Bvp && kind != RegisterKind.Not) throw new ArgumentOutOfRangeException(nameof(kind));
+            var input = Path.GetFullPath(inputFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var output = Path.GetFullPath(outputFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(input, output, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Выберите отдельную папку для итоговых файлов.", nameof(outputFolder));
+
+            var files = Directory.GetFiles(inputFolder).Where(IsExcelInput)
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ThenBy(path => path, StringComparer.Ordinal).ToArray();
+            var schema = new RegisterSchema(kind);
+            var diagnostics = new List<Diagnostic>();
+            var source = new List<SourceRow>();
+            var filesRead = 0;
+            if (files.Length == 0)
+                diagnostics.Add(SourceReader.Problem(null, null, null, "В выбранной папке нет Excel-книг."));
+
+            foreach (var file in files)
+            {
+                try
+                {
+                    if (SourceReader.Read(file, schema, source, diagnostics)) filesRead++;
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                    error is ArgumentException || error is FormatException || error is NotSupportedException ||
+                    error.GetType().Namespace == "ExcelDataReader.Exceptions" || error is System.Xml.XmlException)
+                {
+                    diagnostics.Add(SourceReader.Problem(Path.GetFileName(file), null, null, "Книга не прочитана полностью: " + error.Message));
+                }
+            }
+
+            var rows = source.SelectMany(row => RowRules.Apply(row, schema, diagnostics))
+                .OrderBy(row => !row.Date.HasValue).ThenBy(row => row.Date).ToList();
+            WarnDuplicates(source, schema, diagnostics);
+            Directory.CreateDirectory(outputFolder);
+            var name = (kind == RegisterKind.Bvp ? "БВП" : "НОТ") + "_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)
+                + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            var complete = files.Length > 0 && filesRead == files.Length;
+            var workbookPath = rows.Count > 0 || complete
+                ? Path.Combine(outputFolder, name + (complete ? "_Свод.xlsx" : "_НЕПОЛНЫЙ.xlsx")) : null;
+            var protocolPath = Path.Combine(outputFolder, name + "_Протокол.txt");
+            var temporaryBook = workbookPath == null ? null : workbookPath + ".tmp.xlsx";
+            var temporaryProtocol = protocolPath + ".tmp";
+            try
+            {
+                if (temporaryBook != null) WriteWorkbook(temporaryBook, schema, rows);
+                WriteProtocol(temporaryProtocol, complete, files.Length, filesRead, source.Count, rows, diagnostics);
+                if (temporaryBook != null) File.Move(temporaryBook, workbookPath);
+                File.Move(temporaryProtocol, protocolPath);
+            }
+            catch
+            {
+                if (temporaryBook != null) File.Delete(temporaryBook);
+                File.Delete(temporaryProtocol);
+                if (workbookPath != null) File.Delete(workbookPath);
+                throw;
+            }
+            return new MergeResult(workbookPath, protocolPath, files.Length, filesRead, source.Count, rows.Count, diagnostics.AsReadOnly());
+        }
+
+        private static bool IsExcelInput(string path)
+        {
+            var extension = Path.GetExtension(path);
+            return !Path.GetFileName(path).StartsWith("~$", StringComparison.Ordinal) &&
+                new[] { ".xls", ".xlsx", ".xlsm", ".xlsb" }.Contains(extension, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static void WarnDuplicates(IEnumerable<SourceRow> rows, RegisterSchema schema, List<Diagnostic> diagnostics)
+        {
+            var departmentColumn = schema.Kind == RegisterKind.Bvp ? 43 : 0;
+            var groups = rows.Where(row => row.Date.HasValue && RowRules.Text(row, schema.MaterialColumn) != "" &&
+                    RegisterSchema.IsDepartment(RowRules.Text(row, departmentColumn)))
+                .GroupBy(row => new { row.Date, Material = Comparable(RowRules.Text(row, schema.MaterialColumn)),
+                    Department = Comparable(RowRules.Text(row, departmentColumn)) }).Where(group => group.Skip(1).Any());
+            foreach (var group in groups)
+                foreach (var row in group)
+                    RowRules.Add(row, schema, schema.MaterialColumn,
+                        "Есть другое сообщение с теми же номером, датой и отделом. Все строки сохранены; проверьте повтор или редакцию.", diagnostics, false);
+        }
+
+        private static string Comparable(string value) => string.Concat(value.Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant();
+
+        private static void WriteWorkbook(string path, RegisterSchema schema, IList<SourceRow> rows)
+        {
+            using (var book = new XLWorkbook())
+            {
+                var sheet = book.AddWorksheet(schema.Kind == RegisterKind.Bvp ? "БВП" : "НОТ");
+                var width = schema.Headers.Length;
+                var header = sheet.Range(1, 1, 1, width);
+                header.Style.Fill.BackgroundColor = XLColor.FromHtml("#234461");
+                header.Style.Font.FontColor = XLColor.White;
+                header.Style.Font.Bold = true;
+                header.Style.Alignment.WrapText = true;
+                header.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+                sheet.Row(1).Height = 78;
+                for (var col = 0; col < width; col++)
+                {
+                    sheet.Cell(1, col + 1).SetValue(schema.Headers[col]);
+                    sheet.Column(col + 1).Width = schema.Headers[col].Length > 55 ? 35 : 23;
+                }
+                sheet.SheetView.FreezeRows(1);
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var entry = rows[i];
+                    for (var col = 0; col < width; col++)
+                    {
+                        var cell = sheet.Cell(i + 2, col + 1);
+                        if (entry.Errors.TryGetValue(col, out var error)) cell.SetValue("Ошибка Excel: " + error);
+                        else if (col == schema.DateColumn && entry.Date.HasValue) SetDate(cell, entry.Date.Value);
+                        else if (col == schema.MaterialColumn || (schema.Kind == RegisterKind.Bvp && col == 15))
+                        {
+                            if (RegisterSchema.HasValue(entry.Values[col])) cell.SetValue(RowRules.Text(entry, col));
+                        }
+                        else if (entry.Values[col] is DateTime date) SetDate(cell, date);
+                        else if (entry.Values[col] is double number) cell.SetValue(number);
+                        else if (entry.Values[col] is int integer) cell.SetValue(integer);
+                        else if (entry.Values[col] is bool boolean) cell.SetValue(boolean);
+                        else if (entry.Values[col] is string text) cell.SetValue(text);
+                        else if (entry.Values[col] != null) cell.SetValue(RowRules.Text(entry, col));
+                        if (entry.RedColumns.Contains(col)) cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#FFC7CE");
+                        if (entry.Split && col == schema.MaterialColumn) cell.Style.Font.FontColor = XLColor.Blue;
+                    }
+                }
+                sheet.Range(1, 1, rows.Count + 1, width).SetAutoFilter();
+                if (rows.Count > 0)
+                {
+                    var body = sheet.Range(2, 1, rows.Count + 1, width);
+                    body.Style.Alignment.WrapText = true;
+                    body.Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
+                }
+                book.SaveAs(path);
+            }
+        }
+
+        private static void SetDate(IXLCell cell, DateTime date)
+        {
+            cell.SetValue(date);
+            cell.Style.DateFormat.Format = date.TimeOfDay == TimeSpan.Zero ? "dd.mm.yyyy" : "dd.mm.yyyy hh:mm:ss";
+        }
+
+        private static void WriteProtocol(string path, bool complete, int found, int read, int sourceCount,
+            IList<SourceRow> rows, IEnumerable<Diagnostic> diagnostics)
+        {
+            using (var writer = new StreamWriter(path, false, new UTF8Encoding(true)))
+            {
+                writer.WriteLine(complete ? "Все обнаруженные книги прочитаны. Проверьте замечания." : "НЕПОЛНЫЙ РЕЗУЛЬТАТ. Проверьте замечания.");
+                writer.WriteLine($"Книг найдено: {found}; полностью прочитано: {read}; не прочитано полностью: {found - read}.");
+                writer.WriteLine($"Исходных строк: {sourceCount}; строк в своде: {rows.Count}.");
+                writer.WriteLine("Источник: файл → лист → строка → строка свода");
+                for (var i = 0; i < rows.Count; i++)
+                    writer.WriteLine($"{rows[i].File}\t{rows[i].Sheet}\t{rows[i].Row}\t{i + 2}");
+                writer.WriteLine();
+                writer.WriteLine("Замечания: файл → лист → строка → ячейка → значение → ФИО → материал → отдел → подсказка");
+                foreach (var item in diagnostics)
+                    writer.WriteLine(string.Join("\t", new[] { item.File, item.Sheet, item.Row?.ToString(CultureInfo.InvariantCulture),
+                        item.Cell, item.OriginalValue, item.Person, item.Material, item.Department, item.Message }.Select(OneLine)));
+            }
+        }
+
+        private static string OneLine(string value) => value?.Replace("\r", " ").Replace("\n", " ").Replace("\t", " ") ?? "";
+    }
+}

@@ -1,0 +1,129 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace BvpNot.Core
+{
+    internal static class RowRules
+    {
+        private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
+        private static readonly string[] DateFormats = { "d.M.yyyy", "dd.MM.yyyy", "yyyy-MM-dd" };
+        private static readonly Regex FullName = new Regex(@"^[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)? [А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)? [А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?$", RegexOptions.CultureInvariant);
+
+        internal static IEnumerable<SourceRow> Apply(SourceRow row, RegisterSchema schema, List<Diagnostic> diagnostics)
+        {
+            if (row.Values[schema.DateColumn] is DateTime registered) row.Date = registered.Date;
+            else if (DateTime.TryParseExact(Text(row, schema.DateColumn), DateFormats, Russian, DateTimeStyles.None, out registered))
+                row.Date = registered.Date;
+            if (!row.Date.HasValue) Add(row, schema, schema.DateColumn, "Укажите корректную дату регистрации. Строка поставлена в конец свода.", diagnostics);
+            Need(row, schema, schema.MaterialColumn, diagnostics);
+
+            foreach (var error in row.Errors)
+                Add(row, schema, error.Key, "Исправьте ошибку Excel в исходной ячейке.", diagnostics);
+
+            if (schema.Kind == RegisterKind.Not)
+            {
+                Need(row, schema, 0, diagnostics);
+                var status = Text(row, 11);
+                if (Regex.IsMatch(status, @"^не\s*(?:опознан|установлен|идентифицирован)", RegexOptions.IgnoreCase)) row.RedColumns.Add(11);
+                else if (status == "" || status == "-" || status == "—" || status == "–")
+                    Add(row, schema, 11, "Уточните статус опознания: явный результат в ячейке отсутствует.", diagnostics, false);
+                yield return row;
+                yield break;
+            }
+
+            foreach (var column in new[] { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 17, 18 }) Need(row, schema, column, diagnostics);
+            if (!RegisterSchema.HasValue(row.Values[0]) && !RegisterSchema.HasValue(row.Values[8]) && !row.Date.HasValue)
+                Add(row, schema, 0, "Не удалось определить, является ли строка сообщением. Строка сохранена; проверьте её назначение.", diagnostics, false);
+            if (!RegisterSchema.IsDepartment(Text(row, 43)))
+                Add(row, schema, 43, "Укажите в примечании отдел, в котором зарегистрировано сообщение.", diagnostics);
+
+            var category = Text(row, 4).ToLowerInvariant();
+            if (category == "несовершеннолетний")
+            {
+                for (var column = 38; column <= 42; column++) Need(row, schema, column, diagnostics);
+                CheckChoice(row, schema, 39, "внесено", "не внесено", diagnostics);
+                CheckChoice(row, schema, 41, "организована", "не организована", diagnostics);
+                CheckChoice(row, schema, 42, "направлены", "не направлены", diagnostics);
+            }
+            else if (category == "совершеннолетний")
+                for (var column = 38; column <= 42; column++)
+                    if (RegisterSchema.HasValue(row.Values[column])) Add(row, schema, column, "Эта графа заполняется только для несовершеннолетних.", diagnostics);
+
+            var decision = Text(row, 12).ToLowerInvariant();
+            if (decision != "") Need(row, schema, 14, diagnostics);
+            if (decision.Contains("по территориальности")) Need(row, schema, 13, diagnostics);
+            if (decision == "возбуждено уголовное дело")
+            {
+                Need(row, schema, 15, diagnostics);
+                Need(row, schema, 16, diagnostics);
+            }
+
+            var searchResult = Text(row, 18).ToLowerInvariant();
+            if (searchResult == "установлено местонахождение")
+                for (var column = 19; column <= 22; column++) Need(row, schema, column, diagnostics);
+            else if (searchResult == "не установлено местонахождение")
+                for (var column = 23; column <= 36; column++) Need(row, schema, column, diagnostics);
+
+            var firstName = Text(row, 0);
+            var parts = Regex.Split(firstName, @"\s*(?:\r?\n|;|,|/|\s+и\s+)\s*").Select(s => s.Trim()).ToArray();
+            if (parts.Length == 1)
+            {
+                yield return row;
+                yield break;
+            }
+            if (parts.Any(p => !FullName.IsMatch(p)) || parts.Distinct(StringComparer.OrdinalIgnoreCase).Count() != parts.Length)
+            {
+                Add(row, schema, 0, "Проверьте, указано ли в ячейке несколько лиц. Автоматически разделить запись нельзя.", diagnostics, false);
+                yield return row;
+                yield break;
+            }
+
+            foreach (var name in parts)
+            {
+                var values = (object[])row.Values.Clone();
+                values[0] = name;
+                yield return new SourceRow { File = row.File, Sheet = row.Sheet, Row = row.Row, Columns = row.Columns,
+                    Values = values, Errors = row.Errors, Date = row.Date, RedColumns = row.RedColumns, Split = true };
+            }
+        }
+
+        internal static void Add(SourceRow row, RegisterSchema schema, int column, string message,
+            List<Diagnostic> diagnostics, bool red = true)
+        {
+            if (red) row.RedColumns.Add(column);
+            var address = row.Columns[column] < 0 ? null : ColumnName(row.Columns[column]) + row.Row.ToString(CultureInfo.InvariantCulture);
+            var department = schema.Kind == RegisterKind.Not ? Text(row, 0) : Text(row, 43);
+            diagnostics.Add(new Diagnostic(row.File, row.Sheet, row.Row, address,
+                row.Errors.TryGetValue(column, out var error) ? error.ToString() : Text(row, column),
+                schema.Kind == RegisterKind.Bvp ? Text(row, 0) : "", Text(row, schema.MaterialColumn),
+                RegisterSchema.IsDepartment(department) ? department : "", message));
+        }
+
+        internal static string ColumnName(int index)
+        {
+            var letters = "";
+            for (var number = index + 1; number > 0; number = (number - 1) / 26)
+                letters = (char)('A' + (number - 1) % 26) + letters;
+            return letters;
+        }
+
+        internal static string Text(SourceRow row, int column) => RegisterSchema.Text(row.Values[column]);
+
+        private static void Need(SourceRow row, RegisterSchema schema, int column, List<Diagnostic> diagnostics)
+        {
+            if (!row.Errors.ContainsKey(column) && !RegisterSchema.HasValue(row.Values[column]))
+                Add(row, schema, column, $"Заполните графу {column + 1}: «{schema.Headers[column]}».", diagnostics);
+        }
+
+        private static void CheckChoice(SourceRow row, RegisterSchema schema, int column, string first, string second,
+            List<Diagnostic> diagnostics)
+        {
+            var value = Text(row, column).ToLowerInvariant();
+            if (value != "" && value != first && value != second)
+                Add(row, schema, column, $"Выберите «{first}» или «{second}».", diagnostics);
+        }
+    }
+}

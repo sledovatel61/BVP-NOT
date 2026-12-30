@@ -1,0 +1,75 @@
+using System;
+using System.IO;
+using System.Linq;
+using BvpNot.Core;
+using ClosedXML.Excel;
+
+internal static class Program
+{
+    private static int Main(string[] args)
+    {
+        if (args.Length == 3)
+        {
+            var kind = (RegisterKind)Enum.Parse(typeof(RegisterKind), args[0], true);
+            var result = new MergeService().Merge(kind, args[1], args[2]);
+            Console.WriteLine($"complete={result.IsComplete}; files={result.FilesRead}/{result.FilesFound}; source={result.SourceRows}; output={result.OutputRows}; diagnostics={result.Diagnostics.Count}");
+            Console.WriteLine(result.WorkbookPath);
+            Console.WriteLine(result.ProtocolPath);
+            foreach (var group in result.Diagnostics.GroupBy(d => d.Message).OrderByDescending(g => g.Count()))
+                Console.WriteLine($"{group.Count()}: {group.Key}");
+            return result.IsComplete ? 0 : 1;
+        }
+
+        var root = Path.Combine(Path.GetTempPath(), "bvp-not-check-" + Guid.NewGuid().ToString("N"));
+        var input = Directory.CreateDirectory(Path.Combine(root, "input")).FullName;
+        try
+        {
+            using (var book = new XLWorkbook())
+            {
+                var sheet = book.AddWorksheet("Лист с изменённой шапкой");
+                sheet.Cell(1, 1).SetValue("Журнал учёта");
+                var headers = new[] { "Учебный МСО", "Дата регистрации", "Номер материала", "Краткая фабула", "Протокол ОМП",
+                    "Заключение СМЭ (Акт)", "Заключение ДНК", "Учёт ДНК", "Дактоучёт", "Проверка ИЦ по учётам БВП",
+                    "Дополнительные экспертизы", "Данные, если опознан", "Принятое решение", "Отмены", "Примеч." };
+                for (var c = 0; c < headers.Length; c++) sheet.Cell(2, c + 1).SetValue(headers[c]);
+                for (var i = 0; i < 8; i++)
+                {
+                    var row = i + 3;
+                    sheet.Cell(row, 1).SetValue(i + 1);
+                    if (i < 7) sheet.Cell(row, 2).SetValue(new DateTime(2026, 2, 8 - i));
+                    sheet.Cell(row, 3).SetValue($"{i + 1:000}-т");
+                    sheet.Cell(row, 4).SetValue("Учебная запись");
+                    sheet.Cell(row, 12).SetValue(i == 0 ? "Не опознан" : "Опознан");
+                }
+                sheet.Row(5).Hide();
+                book.SaveAs(Path.Combine(input, "Учебный.xlsx"));
+            }
+
+            var result = new MergeService().Merge(RegisterKind.Not, input, Path.Combine(root, "output"));
+            Require(result.IsComplete && result.FilesRead == 1, "Book was not read in full");
+            Require(result.SourceRows == 8 && result.OutputRows == 8, "A row was lost or duplicated");
+            Require(result.Diagnostics.Any(d => d.Cell == "B10"), "Missing registration date has the wrong source address");
+            using (var book = new XLWorkbook(result.WorkbookPath))
+            {
+                var sheet = book.Worksheet(1);
+                var ids = Enumerable.Range(2, 8).Select(r => sheet.Cell(r, 2).GetString()).ToArray();
+                Require(ids.SequenceEqual(new[] { "007-т", "006-т", "005-т", "004-т", "003-т", "002-т", "001-т", "008-т" }), "Unexpected order or changed identifiers");
+                Require(sheet.Cell("A2").GetString() == "Учебный МСО", "Department in the alternate header was lost");
+                Require(sheet.Cell("L8").Style.Fill.BackgroundColor != sheet.Cell("L7").Style.Fill.BackgroundColor, "Negative identification not highlighted");
+            }
+            var links = File.ReadAllLines(result.ProtocolPath).Count(line => line.StartsWith("Учебный.xlsx\tЛист с изменённой шапкой\t") && line.Split('\t').Length == 4);
+            Require(links == 8, "Protocol does not trace every row");
+            Console.WriteLine("PASS: eight rows reassembled; one hidden and one undated; dates, identifiers, department, color and trace verified.");
+            return 0;
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
