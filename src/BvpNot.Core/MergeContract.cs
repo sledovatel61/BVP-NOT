@@ -35,7 +35,8 @@ namespace BvpNot.Core
     public sealed class MergeResult
     {
         public MergeResult(string workbookPath, string protocolPath, int filesFound, int filesRead,
-            int sourceRows, int outputRows, IReadOnlyList<Diagnostic> diagnostics, bool isComplete)
+            int sourceRows, int outputRows, IReadOnlyList<Diagnostic> diagnostics, bool isComplete,
+            string snapshotPath)
         {
             WorkbookPath = workbookPath;
             ProtocolPath = protocolPath;
@@ -45,6 +46,7 @@ namespace BvpNot.Core
             OutputRows = outputRows;
             Diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
             IsComplete = isComplete;
+            SnapshotPath = snapshotPath;
         }
 
         public string WorkbookPath { get; }
@@ -54,6 +56,8 @@ namespace BvpNot.Core
         public int SourceRows { get; }
         public int OutputRows { get; }
         public bool IsComplete { get; }
+        /// <summary>Путь к своду неполного прогона: найденные записи сохранены, но база не подтверждена.</summary>
+        public string SnapshotPath { get; }
         public IReadOnlyList<Diagnostic> Diagnostics { get; }
     }
 
@@ -65,5 +69,8 @@ namespace BvpNot.Core
     public interface ITemplateMergeService : IMergeService
     {
         MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath, string previousPath);
+
+        MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath,
+            string previousPath, Action<string> progress);
     }
 }

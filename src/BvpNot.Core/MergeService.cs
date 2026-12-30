@@ -14,7 +14,11 @@ namespace BvpNot.Core
         public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder) =>
             Merge(kind, inputFolder, outputFolder, null, null);
 
-        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath, string previousPath)
+        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath, string previousPath) =>
+            Merge(kind, inputFolder, outputFolder, templatePath, previousPath, null);
+
+        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath,
+            string previousPath, Action<string> progress)
         {
             if (kind != RegisterKind.Bvp && kind != RegisterKind.Not) throw new ArgumentOutOfRangeException(nameof(kind));
             var input = Path.GetFullPath(inputFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -37,9 +41,10 @@ namespace BvpNot.Core
             if (files.Length == 0)
                 diagnostics.Add(SourceReader.Problem(null, null, null, "В выбранной папке нет Excel-книг."));
 
+            progress?.Invoke("Чтение входных книг…");
             foreach (var file in files)
             {
-                if (IsGeneratedWorkbook(file))
+                if (GeneratedWorkbook.IsGenerated(file))
                 {
                     diagnostics.Add(SourceReader.Problem(Path.GetFileName(file), null, null,
                         "Это ранее созданный свод. Уберите его из входной папки и повторите сведение."));
@@ -64,6 +69,7 @@ namespace BvpNot.Core
             var combined = weekly;
             if (!string.IsNullOrWhiteSpace(previousPath))
             {
+                progress?.Invoke("Сверка с предыдущим сводом…");
                 baselineComplete = SourceReader.Read(previousPath, schema, prior, diagnostics);
                 if (!baselineComplete) throw new InvalidOperationException("Не удалось прочитать предыдущий свод полностью. Проверьте выбранную базу.");
                 prior.ForEach(row => row.Previous = true);
@@ -87,6 +93,7 @@ namespace BvpNot.Core
             var temporaryProtocol = protocolPath + ".tmp";
             try
             {
+                progress?.Invoke("Запись свода и протокола…");
                 if (temporaryBook != null)
                 {
                     if (string.IsNullOrWhiteSpace(templatePath)) WriteWorkbook(temporaryBook, schema, rows);
@@ -104,7 +111,10 @@ namespace BvpNot.Core
                 if (workbookPath != null) File.Delete(workbookPath);
                 throw;
             }
-            return new MergeResult(workbookPath, protocolPath, files.Length, filesRead, source.Count, rows.Count, diagnostics.AsReadOnly(), complete);
+            progress?.Invoke(complete ? "Сведение завершено." : "Сведение завершено с неполным результатом.");
+            var snapshotPath = complete ? null : workbookPath;
+            return new MergeResult(workbookPath, protocolPath, files.Length, filesRead, source.Count, rows.Count,
+                diagnostics.AsReadOnly(), complete, snapshotPath);
         }
 
         private static bool IsExcelInput(string path)
@@ -116,10 +126,6 @@ namespace BvpNot.Core
 
         private static bool SameFile(string left, string right) => !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right) &&
             string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
-
-        private static bool IsGeneratedWorkbook(string path) => Regex.IsMatch(Path.GetFileName(path),
-            @"^(БВП|НОТ)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_[a-f0-9]{8}_(Свод|НЕПОЛНЫЙ)\.xlsx$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private static void WarnDuplicates(IEnumerable<SourceRow> rows, RegisterSchema schema, List<Diagnostic> diagnostics)
         {
@@ -185,7 +191,29 @@ namespace BvpNot.Core
                     body.Style.Alignment.WrapText = true;
                     body.Style.Alignment.Vertical = XLAlignmentVerticalValues.Top;
                 }
+                WriteMetadataSheet(book, rows);
                 book.SaveAs(path);
+            }
+        }
+
+        // Лист метаданных: маркеры программы и номера строк свода, разделённых на несколько лиц.
+        // При повторном чтении этого свода статус разделения восстанавливается из метаданных, цвета не читаются.
+        private static void WriteMetadataSheet(XLWorkbook book, IList<SourceRow> rows)
+        {
+            var meta = book.AddWorksheet("Метаданные");
+            meta.Cell(1, 1).SetValue("GENERATOR");
+            meta.Cell(1, 2).SetValue("BvpNot 1.0");
+            meta.Cell(2, 1).SetValue("PROGRAM");
+            meta.Cell(2, 2).SetValue("БВП и НОТ — сведение реестров");
+            meta.Cell(3, 1).SetValue("ROWS");
+            meta.Cell(3, 2).SetValue(rows.Count);
+            var line = 4;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (!rows[i].Split) continue;
+                meta.Cell(line, 1).SetValue("SPLIT");
+                meta.Cell(line, 2).SetValue(i + 1);
+                line++;
             }
         }
 

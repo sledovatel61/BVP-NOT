@@ -111,6 +111,7 @@ namespace BvpNot.Core
                         if (rows[r].Split) Color(sheet, first + r, schema.MaterialColumn, true);
                     }
                 }
+                WriteMetadataSheet(sheets, rows);
                 dynamic filter = sheet.Range["A" + header, lastColumn + last];
                 try { filter.AutoFilter(); }
                 finally { Release((object)filter); }
@@ -125,6 +126,32 @@ namespace BvpNot.Core
                     finally { Release((object)sheet); Release((object)sheets); Release((object)book); Release((object)books); Release((object)excel); }
                 }
             }
+        }
+
+        // Лист метаданных: маркеры программы и номера строк свода, разделённых на несколько лиц.
+        // При повторном чтении этого свода статус разделения восстанавливается из метаданных, цвета не читаются.
+        private static void WriteMetadataSheet(dynamic sheets, IList<SourceRow> rows)
+        {
+            dynamic meta = sheets.Add();
+            try
+            {
+                meta.Name = "Метаданные";
+                meta.Cell(1, 1).Value2 = "GENERATOR";
+                meta.Cell(1, 2).Value2 = "BvpNot 1.0";
+                meta.Cell(2, 1).Value2 = "PROGRAM";
+                meta.Cell(2, 2).Value2 = "БВП и НОТ — сведение реестров";
+                meta.Cell(3, 1).Value2 = "ROWS";
+                meta.Cell(3, 2).Value2 = rows.Count;
+                var line = 4;
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    if (!rows[i].Split) continue;
+                    meta.Cell(line, 1).Value2 = "SPLIT";
+                    meta.Cell(line, 2).Value2 = i + 1;
+                    line++;
+                }
+            }
+            finally { Release((object)meta); }
         }
 
         private static void ClearTemplateRows(dynamic sheet, int first)

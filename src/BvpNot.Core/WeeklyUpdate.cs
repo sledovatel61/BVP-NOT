@@ -21,8 +21,13 @@ namespace BvpNot.Core
             {
                 if (group.Key == "")
                 {
+                    conflicts = true;
                     foreach (var row in group)
-                        RowRules.Add(row, schema, schema.MaterialColumn, "Не хватает данных для сопоставления с прошлым сводом. Строка добавлена отдельно.", diagnostics, false);
+                    {
+                        RowRules.Add(row, schema, schema.MaterialColumn,
+                            "Не хватает данных для сопоставления с прошлым сводом. Строка сохранена отдельно; проверьте её как кандидат.", diagnostics, false);
+                        NoteCandidate(row, baseline.Values.SelectMany(g => g).ToList(), schema, diagnostics);
+                    }
                     output.AddRange(group);
                     continue;
                 }
@@ -37,10 +42,21 @@ namespace BvpNot.Core
                 var incoming = group.Single();
                 if (!baseline.TryGetValue(group.Key, out old))
                 {
+                    if (NoteCandidate(incoming, baseline.Values.SelectMany(g => g).ToList(), schema, diagnostics)) conflicts = true;
                     output.Add(incoming);
                     continue;
                 }
                 var prior = old[0];
+                if (prior.Split != incoming.Split)
+                {
+                    // Смена детализации ФИО: не сливать автоматически, сохранить обе версии для ручной сверки.
+                    conflicts = true;
+                    RowRules.Add(incoming, schema, schema.MaterialColumn,
+                        "Смена детализации ФИО: в прошлом своде запись была разделена на несколько лиц, в новом — нет (или наоборот). Автоматическое обновление оставлено за ручной сверкой; обе версии сохранены.",
+                        diagnostics, false);
+                    output.Add(incoming);
+                    continue;
+                }
                 var updated = new SourceRow { File = incoming.File, Sheet = incoming.Sheet, Row = incoming.Row, Columns = incoming.Columns,
                     Values = (object[])incoming.Values.Clone(), Errors = incoming.Errors, Split = prior.Split || incoming.Split };
                 updated.PriorSources.Add(prior);
@@ -67,6 +83,47 @@ namespace BvpNot.Core
                 output[output.IndexOf(prior)] = updated;
             }
             return output;
+        }
+
+        /// <summary>
+        /// Поиск кандидата ручной сверки среди строк базы: совпадает дата и отдел, но либо детализация ФИО,
+        /// либо номер материала отличаются. При обнаружении ставится замечание; слияние не выполняется.
+        /// </summary>
+        private static bool NoteCandidate(SourceRow row, List<SourceRow> baseline, RegisterSchema schema,
+            List<Diagnostic> diagnostics)
+        {
+            var bvp = schema.Kind == RegisterKind.Bvp;
+            var date = RowRules.ParseDate(row.Values[schema.DateColumn]);
+            if (!date.HasValue) return false;
+            var department = Normalize(row.Values[bvp ? 43 : 0]);
+            if (bvp && department.Contains(";")) department = department.Split(';')[0].Trim();
+            var number = Regex.Replace(Normalize(row.Values[schema.MaterialColumn]), @"\s+", "");
+            var person = bvp ? Normalize(row.Values[0]) : "";
+            foreach (var candidate in baseline)
+            {
+                var candidateDate = RowRules.ParseDate(candidate.Values[schema.DateColumn]);
+                if (!candidateDate.HasValue || candidateDate != date) continue;
+                var candidateDepartment = Normalize(candidate.Values[bvp ? 43 : 0]);
+                if (bvp && candidateDepartment.Contains(";")) candidateDepartment = candidateDepartment.Split(';')[0].Trim();
+                if (candidateDepartment != department) continue;
+                var candidateNumber = Regex.Replace(Normalize(candidate.Values[schema.MaterialColumn]), @"\s+", "");
+                var candidatePerson = bvp ? Normalize(candidate.Values[0]) : "";
+                if (number != "" && number == candidateNumber && person != candidatePerson)
+                {
+                    RowRules.Add(row, schema, schema.MaterialColumn,
+                        "Кандидат ручной сверки: та же дата, отдел и номер материала, но другая детализация ФИО. Обе версии сохранены.",
+                        diagnostics, false);
+                    return true;
+                }
+                if (person != "" && person == candidatePerson && number != candidateNumber)
+                {
+                    RowRules.Add(row, schema, schema.MaterialColumn,
+                        "Кандидат ручной сверки: та же дата, отдел и ФИО, но изменен номер материала. Обе версии сохранены.",
+                        diagnostics, false);
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static bool Equal(object left, object right)

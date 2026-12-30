@@ -117,11 +117,13 @@ namespace BvpNot.Core
 
             foreach (var name in parts)
             {
+                // Каждая часть получает собственные коллекции: права на изменение одной части не затрагивают другие.
                 var values = (object[])row.Values.Clone();
                 values[0] = name;
-                yield return new SourceRow { File = row.File, Sheet = row.Sheet, Row = row.Row, Columns = row.Columns,
-                    Values = values, Errors = row.Errors, Date = row.Date, RedColumns = row.RedColumns, Split = true, Previous = row.Previous,
-                    PriorSources = row.PriorSources };
+                yield return new SourceRow { File = row.File, Sheet = row.Sheet, Row = row.Row, Columns = (int[])row.Columns.Clone(),
+                    Values = values, Errors = new Dictionary<int, CellError>(row.Errors), Date = row.Date,
+                    RedColumns = new HashSet<int>(row.RedColumns), Split = true, Previous = row.Previous,
+                    PriorSources = new List<SourceRow>(row.PriorSources) };
             }
         }
 

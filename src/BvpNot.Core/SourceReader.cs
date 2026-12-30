@@ -35,6 +35,9 @@ namespace BvpNot.Core
             var file = Path.GetFileName(path);
             var found = false;
             var complete = true;
+            var metadataSplits = new List<int>();
+            string firstSheetName = null;
+            var rowsInFirstSheet = 0;
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var reader = ExcelReaderFactory.CreateReader(stream))
             {
@@ -46,6 +49,7 @@ namespace BvpNot.Core
                     string department = null;
                     var firstBodyRow = false;
                     var sheetHasValues = false;
+                    var metadata = false;
                     var sheet = reader.Name;
                     var row = 0;
                     while (reader.Read())
@@ -61,6 +65,14 @@ namespace BvpNot.Core
                         }
                         if (!physical.Any(RegisterSchema.HasValue) && errors.Count == 0) continue;
                         sheetHasValues = true;
+
+                        // Строки метаданных собственного свода: маркеры программы, не источник данных.
+                        if (!metadata && IsMetadataMarker(physical))
+                        {
+                            metadata = true;
+                            ParseMetadata(physical, metadataSplits);
+                            continue;
+                        }
 
                         if (schema.TryMap(physical, out var columns, out var headerDepartment, out var ambiguous))
                         {
@@ -104,6 +116,7 @@ namespace BvpNot.Core
                         }
                         firstBodyRow = false;
 
+                        if (firstSheetName == null) firstSheetName = sheet;
                         var entry = new SourceRow { File = file, Sheet = sheet, Row = row, Columns = mapping,
                             Values = new object[schema.Headers.Length] };
                         for (var target = 0; target < mapping.Length; target++)
@@ -124,6 +137,7 @@ namespace BvpNot.Core
                                 RowRules.Text(entry, schema.Kind == RegisterKind.Bvp ? 43 : 0),
                                 "Значение вне известных граф сохранено в протоколе. Проверьте, куда его перенести."));
                         }
+                        if (firstSheetName != null && string.Equals(sheet, firstSheetName, StringComparison.Ordinal)) rowsInFirstSheet++;
                         output.Add(entry);
                     }
 
@@ -132,7 +146,7 @@ namespace BvpNot.Core
                         diagnostics.AddRange(pending);
                         complete = false;
                     }
-                    if (sheetHasValues && mapping == null && !reference)
+                    if (sheetHasValues && mapping == null && !reference && !metadata)
                     {
                         diagnostics.Add(Problem(file, sheet, null, "На непустом листе не удалось распознать таблицу сообщений."));
                         complete = false;
@@ -140,8 +154,34 @@ namespace BvpNot.Core
                 } while (reader.NextResult());
             }
 
+            if (metadataSplits.Count > 0) ApplyMetadataSplits(output, rowsInFirstSheet, metadataSplits);
+
             if (!found && complete) diagnostics.Add(Problem(file, null, null, "Не найдена таблица сообщений."));
             return found && complete;
+        }
+
+        // Лист «Метаданные» собственного свода: первая ячейка строки — маркер GENERATOR.
+        // Разделённые записи отмечены строками SPLIT с порядковым номером строки свода.
+        // Цвета шаблона не читаются: статус разделения берётся только из метаданных.
+        private static bool IsMetadataMarker(object[] row)
+        {
+            foreach (var value in row)
+                if (RegisterSchema.HasValue(value)) return string.Equals(RegisterSchema.Text(value), "GENERATOR", StringComparison.Ordinal);
+            return false;
+        }
+
+        private static void ParseMetadata(object[] row, List<int> splits)
+        {
+            var tag = RegisterSchema.Text(row.Length > 0 ? row[0] : null);
+            if (string.Equals(tag, "SPLIT", StringComparison.Ordinal) && row.Length > 1
+                && int.TryParse(RegisterSchema.Text(row[1]), out var ordinal) && ordinal > 0)
+                splits.Add(ordinal);
+        }
+
+        private static void ApplyMetadataSplits(List<SourceRow> output, int rowsInFirstSheet, List<int> splits)
+        {
+            foreach (var ordinal in splits)
+                if (ordinal <= rowsInFirstSheet) output[ordinal - 1].Split = true;
         }
 
         private static bool HasMissingRequiredColumns(RegisterSchema schema, int[] columns, string department)
