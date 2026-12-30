@@ -379,7 +379,11 @@ namespace BvpNot.App
         {
             var panel = panels[kind];
             var output = OutputFolder(kind);
-            var pending = GeneratedWorkbook.FindLatestUnfinished(output, kind);
+            // Проблема незавершённого свода переживает смену входной папки: главное — запомненный
+            // путь к своду, а не поиск только в текущей новой папке результатов.
+            var remembered = RememberedSnapshot(kind);
+            var scanned = GeneratedWorkbook.FindLatestUnfinished(output, kind);
+            var pending = !string.IsNullOrWhiteSpace(remembered) && File.Exists(remembered) ? remembered : scanned;
             panel.PendingSnapshot = pending;
             var resolved = ResolvedSnapshot(kind);
             var blocked = pending != null && !string.Equals(pending, resolved, StringComparison.OrdinalIgnoreCase);
@@ -438,6 +442,7 @@ namespace BvpNot.App
                     Remember(kind, "Previous", blockedSnapshot);
                 }
                 Remember(kind, "ResolvedSnapshot", blockedSnapshot);
+                Remember(kind, "Snapshot", "");
                 RefreshSnapshot(kind);
                 RefreshSteps(kind);
             }
@@ -488,6 +493,8 @@ namespace BvpNot.App
                     Remember(kind, "Previous", panel.PreviousPath.Text);
                     if (blockedSnapshot != null) Remember(kind, "ResolvedSnapshot", blockedSnapshot);
                 }
+                if (result.SnapshotPath != null) Remember(kind, "Snapshot", result.SnapshotPath);
+                else Remember(kind, "Snapshot", "");
                 RefreshSnapshot(kind);
                 RefreshSteps(kind);
                 FillGrid();
@@ -604,6 +611,7 @@ namespace BvpNot.App
                 Remember(kind, "Previous", panel.PendingSnapshot);
             }
             Remember(kind, "ResolvedSnapshot", panel.PendingSnapshot);
+            Remember(kind, "Snapshot", "");
             RefreshSnapshot(kind);
             RefreshSteps(kind);
         }
@@ -659,12 +667,16 @@ namespace BvpNot.App
             }
         }
 
-        private string ResolvedSnapshot(RegisterKind kind)
+        private string ResolvedSnapshot(RegisterKind kind) => RegistryValue(kind, "ResolvedSnapshot");
+
+        private string RememberedSnapshot(RegisterKind kind) => RegistryValue(kind, "Snapshot");
+
+        private static string RegistryValue(RegisterKind kind, string name)
         {
             try
             {
                 using (var saved = Registry.CurrentUser.OpenSubKey(@"Software\BvpNot\" + (kind == RegisterKind.Bvp ? "БВП" : "НОТ")))
-                    return saved?.GetValue("ResolvedSnapshot") as string ?? "";
+                    return saved?.GetValue(name) as string ?? "";
             }
             catch (UnauthorizedAccessException) { return ""; }
             catch (System.Security.SecurityException) { return ""; }
