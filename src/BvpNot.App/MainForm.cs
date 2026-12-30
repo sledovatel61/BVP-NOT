@@ -345,7 +345,9 @@ namespace BvpNot.App
             diagnostics.CellMouseDoubleClick += (s, e) => ShowDiagnosticDetails();
             result.Controls.Add(diagnostics, 0, 2);
 
-            resolveButton.Click += (s, e) => ResolveSnapshot(ActiveKind());
+            // Кнопка «разрешить» — тот же прогон и тот же выбор, один раз в одном диалоге;
+            // обработчик-дубликат убран, PreviousPath/Previous не трогается до полного результата.
+            resolveButton.Click += (s, e) => RunMergeAsync();
             openWorkbookButton.Click += (s, e) => OpenFile(ActivePanel().LastWorkbook, "Не удалось открыть свод");
             openProtocolButton.Click += (s, e) => OpenFile(ActivePanel().LastProtocol, "Не удалось открыть протокол");
             openFolderButton.Click += (s, e) => OpenResultsFolder();
@@ -487,12 +489,15 @@ namespace BvpNot.App
                     Remember(kind, "Previous", panel.PreviousPath.Text);
                     if (blockedSnapshot != null) Remember(kind, "ResolvedSnapshot", blockedSnapshot);
                 }
+                // Незавершённый свод обновляется только при реальном его результате. При неполном
+                // результате без книги (например, все входы пропущены) прежний незавершённый свод
+                // может остаться: память о нём и о его входной папке не стираем, пока он не разрешён.
                 if (result.SnapshotPath != null)
                 {
                     Remember(kind, "Snapshot", result.SnapshotPath);
                     Remember(kind, "SnapshotInput", panel.InputPath.Text);
                 }
-                else
+                else if (result.IsComplete && !string.IsNullOrWhiteSpace(result.WorkbookPath))
                 {
                     Remember(kind, "Snapshot", "");
                     Remember(kind, "SnapshotInput", "");
@@ -598,71 +603,86 @@ namespace BvpNot.App
                 if (dialog.ShowDialog() == DialogResult.OK) target.Text = dialog.FileName;
         }
 
-        private void ResolveSnapshot(RegisterKind kind)
-        {
-            var panel = panels[kind];
-            if (panel.PendingSnapshot == null) return;
-            var action = PromptSnapshotAction(kind, panel);
-            if (action == null) return;
-            if (action == "continue")
-            {
-                panel.PreviousPath.Text = panel.PendingSnapshot;
-                SetStatus("Незавершённый свод станет базой для следующего прогона; прежняя база сохраняется до полного результата.");
-            }
-            else
-            {
-                SetStatus("Разрешение незавершённого свода произойдёт после полного результата сведения.");
-            }
-            RefreshSnapshot(kind);
-            RefreshSteps(kind);
-        }
-
         // Два понятных безопасных действия. Отмена ничего не подтверждает.
-        // Повтор с подтверждённой базой предлагается только при известной базе и при той же
-        // входной папке, что у незавершённого свода — иначе этот вариант пропустил бы строки.
+        // Повтор с подтверждённой базой разрешён только при непустом известном пути базы,
+        // реально сохранённой подтверждённой книге и полном нормализованном совпадении
+        // входной папки незавершённого свода с текущей — иначе этот вариант пропустил бы строки.
         private string PromptSnapshotAction(RegisterKind kind, TabPanel panel)
         {
             var snapshot = panel.PendingSnapshot;
-            var previousKnown = panel.PreviousPath.Text != "";
+            var previous = panel.PreviousPath.Text;
+            var previousValid = previous != "" && File.Exists(previous);
             var snapshotInput = RememberedSnapshotInput(kind);
-            var repeatAllowed = previousKnown && (string.IsNullOrWhiteSpace(snapshotInput) ||
-                string.Equals(snapshotInput, panel.InputPath.Text, StringComparison.OrdinalIgnoreCase));
+            var inputsMatch = !string.IsNullOrWhiteSpace(snapshotInput) && NormalizedPathsEqual(snapshotInput, panel.InputPath.Text);
+            var repeatAllowed = previousValid && inputsMatch;
             var explanation = repeatAllowed
                 ? "Доступны два безопасных действия:\r\n" +
                   "• Повторить неделю с подтверждённой базой — сведение по текущему входу с уже подтверждённой базой. Строки незавершённого свода в этом прогоне не войдут; статус разрешается только после полного результата.\r\n" +
                   "• Продолжить со строками незавершённого свода — незавершённый свод послужит базой только для этого прогона. Прежняя база не меняется до полного результата."
                 : "Доступно одно безопасное действие:\r\n" +
                   "Продолжить со строками незавершённого свода — незавершённый свод послужит базой только для этого прогона. Прежняя база не меняется до полного результата.\r\n\r\n" +
-                  "Вариант «Повторить неделю с подтверждённой базой» не предложен: путь прежней базы неизвестен или входная папка отличается — этот вариант пропустил бы строки незавершённого свода.";
+                  "Вариант «Повторить неделю с подтверждённой базой» не предложен: не найдена реально сохранённая подтверждённая база или входная папка отличается — этот вариант пропустил бы строки незавершённого свода.";
             string choice = null;
             using (var form = new Form { Text = "Незавершённый свод", FormBorderStyle = FormBorderStyle.FixedDialog,
                 StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false,
-                ClientSize = new Size(660, 300), Font = Font })
+                MinimumSize = new Size(560, 340), ClientSize = new Size(720, 460), Font = Font })
             {
+                var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(14) };
                 var body = new Label
                 {
-                    Dock = DockStyle.Fill,
+                    Dock = DockStyle.Top,
                     Text = "Незавершённый свод:\r\n" + snapshot + "\r\n\r\nНайденные записи сохранены, но база не подтверждена. " + explanation,
-                    Padding = new Padding(14), TextAlign = ContentAlignment.TopLeft, TabStop = false
+                    Padding = new Padding(0, 0, 0, 12), TextAlign = ContentAlignment.TopLeft, TabStop = false
                 };
-                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, WrapContents = true, Padding = new Padding(14, 8, 14, 12) };
+                scroll.Controls.Add(body);
+                // Вертикальная раскладка кнопок: по одной строке на действие, ширина под текст.
+                var buttons = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Bottom,
+                    ColumnCount = 1,
+                    Padding = new Padding(14, 8, 14, 12),
+                    AutoSize = false
+                };
+                buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                var rows = repeatAllowed ? 2 : 1;
+                buttons.RowCount = rows;
+                for (var i = 0; i < rows; i++)
+                    buttons.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+                Button cancel = null;
                 if (repeatAllowed)
                 {
-                    var repeat = new Button { Text = "Повторить неделю с подтверждённой базой", Margin = new Padding(6, 4, 6, 4) };
+                    var repeat = new Button { Text = "Повторить неделю с подтверждённой базой", Dock = DockStyle.Fill, Height = 40 };
                     repeat.Click += (s, e) => { choice = "repeat"; form.DialogResult = DialogResult.OK; };
-                    buttons.Controls.Add(repeat);
+                    buttons.Controls.Add(repeat, 0, 0);
                 }
-                var cont = new Button { Text = "Продолжить со строками незавершённого свода", Margin = new Padding(6, 4, 6, 4) };
+                var cont = new Button { Text = "Продолжить со строками незавершённого свода", Dock = DockStyle.Fill, Height = 40 };
                 cont.Click += (s, e) => { choice = "continue"; form.DialogResult = DialogResult.OK; };
-                var cancel = new Button { Text = "Отмена", Margin = new Padding(6, 4, 6, 4), DialogResult = DialogResult.Cancel };
-                buttons.Controls.Add(cont);
-                buttons.Controls.Add(cancel);
+                buttons.Controls.Add(cont, 0, repeatAllowed ? 1 : 0);
+                cancel = new Button { Text = "Отмена", Dock = DockStyle.Fill, Height = 40, DialogResult = DialogResult.Cancel };
+                buttons.Controls.Add(cancel, 0, rows);
+                buttons.RowStyles.Add(new RowStyle(SizeType.Absolute, 12F));
+                cancel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
                 form.AcceptButton = cancel;
-                form.Controls.Add(body);
+                form.CancelButton = cancel;
+                form.Controls.Add(scroll);
                 form.Controls.Add(buttons);
                 form.ShowDialog(this);
             }
             return choice;
+        }
+
+        // Полное сравнение путей: нормализация и обфускация регистра (Windows).
+        private static bool NormalizedPathsEqual(string left, string right)
+        {
+            if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase)) return true;
+            try
+            {
+                return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private string RememberedSnapshotInput(RegisterKind kind) => RegistryValue(kind, "SnapshotInput");
