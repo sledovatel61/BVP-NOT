@@ -61,4 +61,9 @@ namespace BvpNot.Core
     {
         MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder);
     }
+
+    public interface ITemplateMergeService : IMergeService
+    {
+        MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath, string previousPath);
+    }
 }

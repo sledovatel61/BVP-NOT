@@ -9,9 +9,12 @@ using ClosedXML.Excel;
 
 namespace BvpNot.Core
 {
-    public sealed class MergeService : IMergeService
+    public sealed class MergeService : ITemplateMergeService
     {
-        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder)
+        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder) =>
+            Merge(kind, inputFolder, outputFolder, null, null);
+
+        public MergeResult Merge(RegisterKind kind, string inputFolder, string outputFolder, string templatePath, string previousPath)
         {
             if (kind != RegisterKind.Bvp && kind != RegisterKind.Not) throw new ArgumentOutOfRangeException(nameof(kind));
             var input = Path.GetFullPath(inputFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -20,7 +23,7 @@ namespace BvpNot.Core
                 throw new ArgumentException("Выберите отдельную папку для итоговых файлов.", nameof(outputFolder));
 
             var allFiles = Directory.GetFiles(inputFolder, "*", SearchOption.TopDirectoryOnly);
-            var files = allFiles.Where(IsExcelInput)
+            var files = allFiles.Where(IsExcelInput).Where(path => !SameFile(path, templatePath) && !SameFile(path, previousPath))
                 .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ThenBy(path => path, StringComparer.Ordinal).ToArray();
             var schema = new RegisterSchema(kind);
             var diagnostics = new List<Diagnostic>();
@@ -54,15 +57,28 @@ namespace BvpNot.Core
                 }
             }
 
-            var rows = source.SelectMany(row => RowRules.Apply(row, schema, diagnostics))
-                .OrderBy(row => !row.Date.HasValue).ThenBy(row => row.Date).ToList();
-            WarnDuplicates(source, schema, diagnostics);
+            var weekly = source.SelectMany(row => RowRules.SplitPeople(row, schema, diagnostics)).ToList();
+            var prior = new List<SourceRow>();
+            var baselineComplete = true;
+            var conflicts = false;
+            var combined = weekly;
+            if (!string.IsNullOrWhiteSpace(previousPath))
+            {
+                baselineComplete = SourceReader.Read(previousPath, schema, prior, diagnostics);
+                if (!baselineComplete) throw new InvalidOperationException("Не удалось прочитать предыдущий свод полностью. Проверьте выбранную базу.");
+                prior.ForEach(row => row.Previous = true);
+                prior = prior.SelectMany(row => RowRules.SplitPeople(row, schema, diagnostics)).ToList();
+                combined = WeeklyUpdate.Combine(prior, weekly, schema, diagnostics, out conflicts);
+            }
+            foreach (var row in combined) RowRules.Validate(row, schema, diagnostics);
+            var rows = combined.OrderBy(row => !row.Date.HasValue).ThenBy(row => row.Date).ToList();
+            WarnDuplicates(rows, schema, diagnostics);
             Directory.CreateDirectory(outputFolder);
             var name = (kind == RegisterKind.Bvp ? "БВП" : "НОТ") + "_" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)
                 + "_" + Guid.NewGuid().ToString("N").Substring(0, 8);
             if (rows.Count == 0)
                 diagnostics.Add(SourceReader.Problem(null, null, null, "Нет строк для свода. Проверьте состав входных книг."));
-            var complete = files.Length > 0 && filesRead == files.Length && subfolders.Length == 0 && rows.Count > 0;
+            var complete = files.Length > 0 && filesRead == files.Length && subfolders.Length == 0 && rows.Count > 0 && baselineComplete && !conflicts;
             var workbookPath = rows.Count > 0
                 ? Path.Combine(outputFolder, name + (complete ? "_Свод.xlsx" : "_НЕПОЛНЫЙ.xlsx")) : null;
             var protocolPath = Path.Combine(outputFolder, name + "_Протокол.txt");
@@ -70,8 +86,13 @@ namespace BvpNot.Core
             var temporaryProtocol = protocolPath + ".tmp";
             try
             {
-                if (temporaryBook != null) WriteWorkbook(temporaryBook, schema, rows);
-                WriteProtocol(temporaryProtocol, complete, files.Length, filesRead, source.Count, rows, diagnostics);
+                if (temporaryBook != null)
+                {
+                    if (string.IsNullOrWhiteSpace(templatePath)) WriteWorkbook(temporaryBook, schema, rows);
+                    else TemplateWorkbook.Write(temporaryBook, templatePath, schema, rows);
+                }
+                WriteProtocol(temporaryProtocol, complete, files.Length, filesRead, source.Count, rows, diagnostics, prior.Count,
+                    kind == RegisterKind.Bvp && !string.IsNullOrWhiteSpace(templatePath) ? 6 : 2);
                 if (temporaryBook != null) File.Move(temporaryBook, workbookPath);
                 File.Move(temporaryProtocol, protocolPath);
             }
@@ -92,6 +113,9 @@ namespace BvpNot.Core
                 new[] { ".xls", ".xlsx", ".xlsm", ".xlsb" }.Contains(extension, StringComparer.OrdinalIgnoreCase);
         }
 
+        private static bool SameFile(string left, string right) => !string.IsNullOrWhiteSpace(left) && !string.IsNullOrWhiteSpace(right) &&
+            string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase);
+
         private static bool IsGeneratedWorkbook(string path) => Regex.IsMatch(Path.GetFileName(path),
             @"^(БВП|НОТ)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_[a-f0-9]{8}_(Свод|НЕПОЛНЫЙ)\.xlsx$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -102,7 +126,8 @@ namespace BvpNot.Core
             var groups = rows.Where(row => RowRules.Text(row, schema.MaterialColumn) != "" && RowRules.Text(row, departmentColumn) != "")
                 .GroupBy(row => new { Date = row.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? Comparable(RowRules.Text(row, schema.DateColumn)),
                     Material = Comparable(RowRules.Text(row, schema.MaterialColumn)),
-                    Department = Comparable(RowRules.Text(row, departmentColumn)) }).Where(group => group.Skip(1).Any());
+                    Department = Comparable(RowRules.Text(row, departmentColumn)),
+                    Person = schema.Kind == RegisterKind.Bvp ? Comparable(RowRules.Text(row, 0)) : "" }).Where(group => group.Skip(1).Any());
             foreach (var group in groups)
                 foreach (var row in group)
                     RowRules.Add(row, schema, schema.MaterialColumn,
@@ -170,7 +195,7 @@ namespace BvpNot.Core
         }
 
         private static void WriteProtocol(string path, bool complete, int found, int read, int sourceCount,
-            IList<SourceRow> rows, IEnumerable<Diagnostic> diagnostics)
+            IList<SourceRow> rows, IEnumerable<Diagnostic> diagnostics, int previousCount, int first)
         {
             using (var writer = new StreamWriter(path, false, new UTF8Encoding(true)))
             {
@@ -179,7 +204,12 @@ namespace BvpNot.Core
                 writer.WriteLine($"Исходных строк: {sourceCount}; строк в своде: {rows.Count}.");
                 writer.WriteLine("Источник: файл → лист → строка → строка свода");
                 for (var i = 0; i < rows.Count; i++)
-                    writer.WriteLine($"{rows[i].File}\t{rows[i].Sheet}\t{rows[i].Row}\t{i + 2}");
+                {
+                    writer.WriteLine($"{rows[i].File}\t{rows[i].Sheet}\t{rows[i].Row}\t{i + first}");
+                    foreach (var prior in rows[i].PriorSources)
+                        writer.WriteLine($"{prior.File}\t{prior.Sheet}\t{prior.Row}\t{i + first}");
+                }
+                if (previousCount > 0) writer.WriteLine($"Строк в предыдущем своде: {previousCount}.");
                 writer.WriteLine();
                 writer.WriteLine("Замечания: файл → лист → строка → ячейка → значение → ФИО → материал → отдел → подсказка");
                 foreach (var item in diagnostics)

@@ -16,6 +16,8 @@ namespace BvpNot.Core
         internal Dictionary<int, CellError> Errors = new Dictionary<int, CellError>();
         internal DateTime? Date;
         internal bool Split;
+        internal bool Previous;
+        internal List<SourceRow> PriorSources = new List<SourceRow>();
         internal HashSet<int> RedColumns = new HashSet<int>();
     }
 

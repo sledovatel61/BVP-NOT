@@ -8,10 +8,11 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
-        if (args.Length == 3)
+        if (args.Length >= 3)
         {
             var kind = (RegisterKind)Enum.Parse(typeof(RegisterKind), args[0], true);
-            var result = new MergeService().Merge(kind, args[1], args[2]);
+            var result = new MergeService().Merge(kind, args[1], args[2], args.Length >= 4 ? args[3] : null,
+                args.Length >= 5 ? args[4] : null);
             Console.WriteLine($"complete={result.IsComplete}; files={result.FilesRead}/{result.FilesFound}; source={result.SourceRows}; output={result.OutputRows}; diagnostics={result.Diagnostics.Count}");
             Console.WriteLine(result.WorkbookPath);
             Console.WriteLine(result.ProtocolPath);
@@ -60,6 +61,25 @@ internal static class Program
             var links = File.ReadAllLines(result.ProtocolPath).Count(line => line.StartsWith("Учебный.xlsx\tЛист с изменённой шапкой\t") && line.Split('\t').Length == 4);
             Require(links == 8, "Protocol does not trace every row");
             Console.WriteLine("PASS: eight rows reassembled; one hidden and one undated; dates, identifiers, department, color and trace verified.");
+
+            var incremental = Directory.CreateDirectory(Path.Combine(root, "weekly")).FullName;
+            using (var book = new XLWorkbook(result.WorkbookPath))
+            {
+                var sheet = book.Worksheet(1);
+                sheet.Rows(4, 9).Delete();
+                sheet.Cell("D2").SetValue("Уточнено");
+                sheet.Cell("D3").Clear();
+                book.SaveAs(Path.Combine(incremental, "Новая неделя.xlsx"));
+            }
+            var updated = new MergeService().Merge(RegisterKind.Not, incremental, Path.Combine(root, "output"), null, result.WorkbookPath);
+            Require(updated.IsComplete && updated.SourceRows == 2 && updated.OutputRows == 8, "Weekly update lost or duplicated previous entries");
+            using (var book = new XLWorkbook(updated.WorkbookPath))
+            {
+                var sheet = book.Worksheet(1);
+                Require(sheet.Cell("D2").GetString() == "Уточнено" && sheet.Cell("D3").GetString() == "Учебная запись" &&
+                    sheet.Cell("B9").GetString() == "008-т", "Weekly update did not preserve blank or untouched entries");
+            }
+            Console.WriteLine("PASS: partial week updates matched record, preserves blanks and untouched records.");
 
             using (var book = new XLWorkbook(Path.Combine(input, "Учебный.xlsx")))
             {

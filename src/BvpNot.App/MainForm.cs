@@ -1,9 +1,11 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BvpNot.Core;
+using Microsoft.Win32;
 
 namespace BvpNot.App
 {
@@ -15,6 +17,10 @@ namespace BvpNot.App
         private readonly TabPage notPage = new TabPage("НОТ");
         private readonly TextBox bvpPath = new TextBox();
         private readonly TextBox notPath = new TextBox();
+        private readonly TextBox bvpTemplate = new TextBox();
+        private readonly TextBox notTemplate = new TextBox();
+        private readonly TextBox bvpPrevious = new TextBox();
+        private readonly TextBox notPrevious = new TextBox();
         private readonly Button mergeButton = new Button();
         private readonly LinkLabel openResults = new LinkLabel();
         private readonly Label summary = new Label();
@@ -26,8 +32,8 @@ namespace BvpNot.App
             this.mergeService = mergeService ?? throw new ArgumentNullException(nameof(mergeService));
             Text = "БВП и НОТ — сведение реестров";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(780, 540);
-            Size = new Size(980, 680);
+            MinimumSize = new Size(780, 610);
+            Size = new Size(980, 740);
             Font = new Font("Segoe UI", 9F);
             BackColor = Color.FromArgb(245, 247, 250);
 
@@ -40,7 +46,7 @@ namespace BvpNot.App
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22, 12, 22, 18), ColumnCount = 1, RowCount = 3 };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 75));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 195));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 280));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(layout);
             layout.BringToFront();
@@ -52,8 +58,8 @@ namespace BvpNot.App
             tabs.Dock = DockStyle.Fill;
             tabs.TabPages.Add(bvpPage);
             tabs.TabPages.Add(notPage);
-            BuildTab(bvpPage, bvpPath, "БВП");
-            BuildTab(notPage, notPath, "НОТ");
+            BuildTab(bvpPage, bvpPath, bvpTemplate, bvpPrevious, "БВП");
+            BuildTab(notPage, notPath, notTemplate, notPrevious, "НОТ");
             layout.Controls.Add(tabs, 0, 1);
 
             var resultPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 12, 0, 0) };
@@ -109,18 +115,20 @@ namespace BvpNot.App
             layout.Controls.Add(resultPanel, 0, 2);
         }
 
-        private void BuildTab(TabPage page, TextBox pathBox, string kind)
+        private void BuildTab(TabPage page, TextBox pathBox, TextBox templateBox, TextBox previousBox, string kind)
         {
             page.BackColor = Color.White;
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 3, RowCount = 3 };
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 3, RowCount = 6 };
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             page.Controls.Add(panel);
-            var title = new Label { Text = kind + " — папка исходных файлов", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(32, 48, 68), Font = new Font("Segoe UI Semibold", 11F), TextAlign = ContentAlignment.MiddleLeft };
+            var title = new Label { Text = kind + " — исходные файлы и параметры свода", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(32, 48, 68), Font = new Font("Segoe UI Semibold", 11F), TextAlign = ContentAlignment.MiddleLeft };
             panel.Controls.Add(title, 0, 0);
             panel.SetColumnSpan(title, 3);
             var label = new Label { Text = "Папка", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
@@ -132,10 +140,35 @@ namespace BvpNot.App
             var browse = new Button { Text = "Обзор…", Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
             browse.Click += (s, e) => ChooseFolder(pathBox);
             panel.Controls.Add(browse, 2, 1);
-            var hint = new Label { Text = "По умолчанию используется папка рядом с программой. Выходные файлы сохраняются в отдельную папку «Результаты» рядом с выбранной входной папкой.", Dock = DockStyle.Fill, ForeColor = Color.Gray, TextAlign = ContentAlignment.TopLeft, Padding = new Padding(0, 8, 0, 0) };
-            panel.Controls.Add(hint, 0, 2);
+            AddFileRow(panel, "Шаблон", templateBox, "Выбрать…", kind == "БВП" ? ".xlsx" : ".xls", "Выберите шаблон " + kind);
+            AddFileRow(panel, "Прошлый свод", previousBox, "Выбрать…", ".xls;*.xlsx", "Выберите предыдущий свод");
+            var clear = new Button { Text = "Очистить базу", Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+            clear.Click += (s, e) => { previousBox.Clear(); Remember(kind, "Previous", ""); };
+            panel.Controls.Add(clear, 2, 4);
+            var hint = new Label { Text = "Шаблон задаёт внешний вид; прошлый свод — какие записи сохранить и обновить. Папка исходных файлов по умолчанию находится рядом с программой; результаты сохраняются рядом с ней.", Dock = DockStyle.Fill, ForeColor = Color.Gray, TextAlign = ContentAlignment.TopLeft, Padding = new Padding(0, 6, 0, 0) };
+            panel.Controls.Add(hint, 0, 5);
             panel.SetColumnSpan(hint, 3);
             pathBox.Text = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, kind);
+            using (var saved = Registry.CurrentUser.OpenSubKey(@"Software\BvpNot\" + kind))
+            {
+                var folder = saved?.GetValue("Input") as string;
+                if (Directory.Exists(folder)) pathBox.Text = folder;
+                var template = saved?.GetValue("Template") as string;
+                if (File.Exists(template)) templateBox.Text = template;
+                var previous = saved?.GetValue("Previous") as string;
+                if (File.Exists(previous)) previousBox.Text = previous;
+            }
+        }
+
+        private void AddFileRow(TableLayoutPanel panel, string labelText, TextBox box, string buttonText, string extension, string title)
+        {
+            int row = labelText == "Шаблон" ? 2 : 3;
+            panel.Controls.Add(new Label { Text = labelText, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, row);
+            box.ReadOnly = true; box.Dock = DockStyle.Fill; box.Margin = new Padding(0, 4, 8, 4);
+            panel.Controls.Add(box, 1, row);
+            var button = new Button { Text = buttonText, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 3) };
+            button.Click += (s, e) => { using (var dialog = new OpenFileDialog { Title = title, Filter = "Excel (*" + extension + ")|*" + extension + "|Все файлы (*.*)|*.*", CheckFileExists = true }) if (dialog.ShowDialog(this) == DialogResult.OK) box.Text = dialog.FileName; };
+            panel.Controls.Add(button, 2, row);
         }
 
         private static void ChooseFolder(TextBox target)
@@ -166,7 +199,25 @@ namespace BvpNot.App
                 var kind = tabs.SelectedTab == bvpPage ? RegisterKind.Bvp : RegisterKind.Not;
                 var parent = Directory.GetParent(input);
                 var output = Path.Combine(parent == null ? input : parent.FullName, "Результаты");
-                var result = await Task.Run(() => mergeService.Merge(kind, input, output));
+                var templateBox = kind == RegisterKind.Bvp ? bvpTemplate : notTemplate;
+                var previousBox = kind == RegisterKind.Bvp ? bvpPrevious : notPrevious;
+                var template = templateBox.Text;
+                if (string.IsNullOrWhiteSpace(template))
+                {
+                    var defaultName = kind == RegisterKind.Bvp ? "БВП.xlsx" : "НОТ.xls";
+                    template = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Шаблоны", defaultName);
+                }
+                if (!File.Exists(template))
+                {
+                    MessageBox.Show(this, "Шаблон не найден: " + template + ". Выберите файл шаблона или поместите его в папку «Шаблоны» рядом с программой.", "Нет шаблона", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                templateBox.Text = template;
+                var settings = kind == RegisterKind.Bvp ? "БВП" : "НОТ";
+                Remember(settings, "Input", input);
+                Remember(settings, "Template", template);
+                var previous = string.IsNullOrWhiteSpace(previousBox.Text) ? null : previousBox.Text;
+                var result = await Task.Run(() => MergeWithOptions(kind, input, output, template, previous));
                 if (result == null) throw new InvalidOperationException("Служба сведения вернула пустой результат.");
                 foreach (var item in result.Diagnostics)
                 {
@@ -177,8 +228,15 @@ namespace BvpNot.App
                     diagnostics.Rows.Add(item.Person ?? "", item.Material ?? "", item.Department ?? "", source, item.Message ?? "");
                 }
                 var completeness = result.IsComplete ? "Сведение завершено." : "НЕПОЛНЫЙ РЕЗУЛЬТАТ — сведение не завершено полностью.";
-                summary.Text = string.Format("{0} Файлов: {1}/{2}; строк источника: {3}; строк результата: {4}; замечаний: {5}", completeness, result.FilesRead, result.FilesFound, result.SourceRows, result.OutputRows, result.Diagnostics.Count);
+                var affected = result.Diagnostics.Where(d => d.Row.HasValue).Select(d => new { d.File, d.Sheet, d.Row }).Distinct().Count();
+                summary.Text = string.Format("{0} Файлов: {1}/{2}; строк в своде: {3}. Записей в протоколе: {4}, затронуто строк: {5}.",
+                    completeness, result.FilesRead, result.FilesFound, result.OutputRows, result.Diagnostics.Count, affected);
                 openResults.Enabled = Directory.Exists(output);
+                if (result.IsComplete && !string.IsNullOrWhiteSpace(result.WorkbookPath) && File.Exists(result.WorkbookPath))
+                {
+                    previousBox.Text = result.WorkbookPath;
+                    Remember(settings, "Previous", previousBox.Text);
+                }
             }
             catch (Exception ex)
             {
@@ -190,6 +248,24 @@ namespace BvpNot.App
                 merging = false;
                 mergeButton.Enabled = true;
             }
+        }
+
+        private MergeResult MergeWithOptions(RegisterKind kind, string input, string output, string template, string previous)
+        {
+            if (!(mergeService is ITemplateMergeService templateService))
+                throw new InvalidOperationException("Служба сведения не поддерживает шаблон и прошлый свод.");
+            return templateService.Merge(kind, input, output, template, previous);
+        }
+
+        private static void Remember(string kind, string name, string value)
+        {
+            try
+            {
+                using (var saved = Registry.CurrentUser.CreateSubKey(@"Software\BvpNot\" + kind))
+                    saved?.SetValue(name, value);
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
         }
 
         private void OpenResultsFolder()
